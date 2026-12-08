@@ -1,0 +1,27 @@
+# Build Rust e pacotes portáteis (não ignorar Cargo.lock em aplicação binária)
+/target/
+/dist/
+/data/
+**/*.rs.bk
+*.pdb
+
+# Logs e arquivos temporários
+*.log
+logs/
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# Segredos e variáveis locais
+.env
+.env.local
+.env.*.local
+
+# Sistema Operacional e IDEs
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
