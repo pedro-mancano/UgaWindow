@@ -211,31 +211,32 @@ function handleKeydown(e: KeyboardEvent) {
 <template>
   <div
     v-if="appStore.commandPaletteOpen"
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-20 backdrop-blur-[1px]"
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-20 backdrop-blur-[2px]"
     @click.self="appStore.commandPaletteOpen = false"
   >
     <div
-      class="w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] shadow-2xl"
+      class="w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+      style="box-shadow: var(--shadow-popover)"
       @keydown="handleKeydown"
     >
-      <div class="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-2.5">
-        <Search class="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+      <div class="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
+        <Search class="h-4 w-4 shrink-0 text-[var(--accent)]" :stroke-width="1.7" />
         <input
           ref="inputRef"
           v-model="query"
           type="text"
           placeholder="Buscar sessões, arquivos ou ações..."
-          class="flex-1 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          class="min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
         />
-        <span class="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+        <kbd class="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-tertiary)]">
           ESC
-        </span>
+        </kbd>
       </div>
 
       <div class="max-h-80 overflow-y-auto p-1.5">
         <div
           v-if="items.length === 0"
-          class="p-6 text-center text-[12.5px] text-[var(--text-muted)]"
+          class="p-6 text-center text-[12.5px] text-[var(--text-tertiary)]"
         >
           Nenhum resultado encontrado.
         </div>
@@ -243,29 +244,40 @@ function handleKeydown(e: KeyboardEvent) {
           v-for="(item, idx) in items"
           :key="item.id"
           type="button"
-          class="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition"
+          class="flex w-full min-w-0 items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition"
           :class="
             idx === selectedIdx
-              ? 'bg-[var(--accent)]/15 text-[var(--text-primary)]'
+              ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
           "
+          @mouseenter="selectedIdx = idx"
           @click="execute(item)"
         >
           <div class="flex min-w-0 items-center gap-2.5">
-            <component :is="item.icon" class="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+            <component
+              :is="item.icon"
+              class="h-4 w-4 shrink-0"
+              :class="idx === selectedIdx ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'"
+              :stroke-width="1.6"
+            />
             <div class="min-w-0">
               <div class="truncate text-[13px] font-medium text-[var(--text-primary)]">
                 {{ item.title }}
               </div>
-              <div class="truncate text-[11px] text-[var(--text-muted)]">
+              <div class="truncate text-[11px] text-[var(--text-tertiary)]">
                 {{ item.subtitle }}
               </div>
             </div>
           </div>
-          <span class="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+          <kbd class="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
             {{ item.badge }}
-          </span>
+          </kbd>
         </button>
+      </div>
+
+      <div class="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 px-4 py-1.5 text-[10.5px] text-[var(--text-tertiary)]">
+        <span>↑↓ navegar · Enter abrir</span>
+        <span>Ctrl+P / Ctrl+K</span>
       </div>
     </div>
   </div>

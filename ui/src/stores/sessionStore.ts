@@ -97,6 +97,21 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  function completeRunningThoughts(sess: Session) {
+    const msg = sess.messages[sess.messages.length - 1];
+    if (!msg || msg.role !== 'Assistant') return;
+    for (const block of msg.blocks) {
+      if ('Activities' in block) {
+        for (const act of block.Activities) {
+          if (act.kind === ('Thinking' as ActivityKind) && act.status === 'Running') {
+            act.status = 'Completed';
+            act.collapsed = true;
+          }
+        }
+      }
+    }
+  }
+
   function handleStreamEvent(ev: SessionStreamEvent) {
     const sess = sessions.value.find((s) => s.id === ev.session_id);
     switch (ev.kind) {
@@ -169,14 +184,8 @@ export const useSessionStore = defineStore('session', () => {
         if (!sess) break;
         const msg = sess.messages[sess.messages.length - 1];
         if (!msg || msg.role !== 'Assistant') break;
+        completeRunningThoughts(sess);
         const lastBlock = msg.blocks[msg.blocks.length - 1];
-        if (lastBlock && 'Activities' in lastBlock) {
-          for (const a of lastBlock.Activities) {
-            if (a.kind === 'Thinking' && a.status === 'Running') {
-              a.status = 'Completed';
-            }
-          }
-        }
         if (lastBlock && 'Text' in lastBlock) {
           lastBlock.Text += ev.text;
         } else {
@@ -192,6 +201,7 @@ export const useSessionStore = defineStore('session', () => {
       }
       case 'activity_started': {
         if (!sess) break;
+        completeRunningThoughts(sess);
         const msg = sess.messages[sess.messages.length - 1];
         if (msg && msg.role === 'Assistant') {
           const lastBlock = msg.blocks[msg.blocks.length - 1];
@@ -213,12 +223,27 @@ export const useSessionStore = defineStore('session', () => {
           if (b && 'Activities' in b) {
             const act = b.Activities.find((a: AgentActivity) => a.id === ev.activity_id);
             if (act) {
+              const wasRunning = act.status === 'Running';
               act.status = ev.status;
               if (ev.title) act.title = ev.title;
               if (ev.file_path) act.file_path = ev.file_path;
-              act.additions = ev.additions;
-              act.deletions = ev.deletions;
-              if (ev.output_preview) act.output_preview = ev.output_preview;
+              if (ev.additions > 0 || ev.deletions > 0) {
+                act.additions = ev.additions;
+                act.deletions = ev.deletions;
+              }
+              if (ev.output_preview) {
+                if (
+                  ev.status === 'Running' &&
+                  wasRunning &&
+                  act.kind === 'RunCommand'
+                ) {
+                  if (act.output_preview.length < 16000) {
+                    act.output_preview += ev.output_preview;
+                  }
+                } else {
+                  act.output_preview = ev.output_preview;
+                }
+              }
               break;
             }
           }
@@ -259,6 +284,7 @@ export const useSessionStore = defineStore('session', () => {
         delete turnStartedMs.value[ev.session_id];
         delete pendingPermissions.value[ev.session_id];
         if (!sess) break;
+        completeRunningThoughts(sess);
         sess.status = ev.status;
         sess.usage = ev.usage;
         sess.updated_at = new Date().toISOString();
@@ -273,6 +299,7 @@ export const useSessionStore = defineStore('session', () => {
         delete turnStartedMs.value[ev.session_id];
         delete pendingPermissions.value[ev.session_id];
         if (!sess) break;
+        completeRunningThoughts(sess);
         sess.status = 'Idle';
         sess.updated_at = new Date().toISOString();
         const msg = sess.messages[sess.messages.length - 1];
@@ -283,6 +310,7 @@ export const useSessionStore = defineStore('session', () => {
         delete turnStartedMs.value[ev.session_id];
         delete pendingPermissions.value[ev.session_id];
         if (!sess) break;
+        completeRunningThoughts(sess);
         sess.status = { Error: { message: ev.message } };
         sess.updated_at = new Date().toISOString();
         const msg = sess.messages[sess.messages.length - 1];

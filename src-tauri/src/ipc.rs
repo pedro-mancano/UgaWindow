@@ -962,6 +962,19 @@ pub fn dispatch_prompt_internal(
     })
 }
 
+fn complete_running_thoughts(msg: &mut ChatMessage) {
+    for block in msg.blocks.iter_mut() {
+        if let AssistantBlock::Activities(acts) = block {
+            for act in acts.iter_mut() {
+                if act.kind == ActivityKind::Thinking && act.status == ActivityStatus::Running {
+                    act.status = ActivityStatus::Completed;
+                    act.collapsed = true;
+                }
+            }
+        }
+    }
+}
+
 async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: AgentEvent) {
     match ev {
         AgentEvent::RemoteSessionBound {
@@ -1071,6 +1084,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                     .last_mut()
                     .filter(|m| m.role == MessageRole::Assistant)
                 {
+                    complete_running_thoughts(msg);
                     match msg.blocks.last_mut() {
                         Some(AssistantBlock::Text(buf)) => buf.push_str(&text),
                         Some(AssistantBlock::Activities(_)) => {
@@ -1133,6 +1147,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                     .last_mut()
                     .filter(|m| m.role == MessageRole::Assistant)
                 {
+                    complete_running_thoughts(msg);
                     match msg.blocks.last_mut() {
                         Some(AssistantBlock::Activities(acts)) => acts.push(act.clone()),
                         _ => msg.blocks.push(AssistantBlock::Activities(vec![act.clone()])),
@@ -1177,6 +1192,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                     'outer: for block in msg.blocks.iter_mut().rev() {
                         if let AssistantBlock::Activities(acts) = block {
                             if let Some(act) = acts.iter_mut().find(|a| a.id == activity_id) {
+                                let was_running = act.status == ActivityStatus::Running;
                                 act.status = status;
                                 if let Some(t) = &title {
                                     act.title = t.clone();
@@ -1184,10 +1200,21 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                                 if let Some(fp) = &file_path {
                                     act.file_path = Some(fp.clone());
                                 }
-                                act.additions = additions;
-                                act.deletions = deletions;
+                                if additions > 0 || deletions > 0 {
+                                    act.additions = additions;
+                                    act.deletions = deletions;
+                                }
                                 if !output_preview.is_empty() {
-                                    act.output_preview = output_preview.clone();
+                                    if status == ActivityStatus::Running
+                                        && was_running
+                                        && act.kind == ActivityKind::RunCommand
+                                    {
+                                        if act.output_preview.len() < 16_000 {
+                                            act.output_preview.push_str(&output_preview);
+                                        }
+                                    } else {
+                                        act.output_preview = output_preview.clone();
+                                    }
                                 }
                                 if act.kind == ActivityKind::EditFile {
                                     edited_file = true;
@@ -1282,6 +1309,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                     .last_mut()
                     .filter(|m| m.role == MessageRole::Assistant)
                 {
+                    complete_running_thoughts(msg);
                     match msg.blocks.last_mut() {
                         Some(AssistantBlock::Activities(acts)) => acts.push(act.clone()),
                         _ => msg.blocks.push(AssistantBlock::Activities(vec![act.clone()])),
@@ -1400,6 +1428,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                     sess.status = SessionStatus::Done;
                     sess.updated_at = Utc::now();
                     if let Some(msg) = sess.messages.last_mut() {
+                        complete_running_thoughts(msg);
                         msg.streaming = false;
                     }
                     (sess.usage.clone(), final_telemetry)
@@ -1468,6 +1497,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                     sess.status = SessionStatus::Idle;
                     sess.updated_at = Utc::now();
                     if let Some(msg) = sess.messages.last_mut() {
+                        complete_running_thoughts(msg);
                         msg.streaming = false;
                     }
                 }

@@ -1502,8 +1502,19 @@ pub fn extract_patch_paths(update: &Value) -> Vec<PathBuf> {
         }
     }
 
+    if let Some(arr) = update.get("content").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.get("path").and_then(Value::as_str) {
+                let pb = PathBuf::from(p);
+                if !p.trim().is_empty() && !paths.contains(&pb) {
+                    paths.push(pb);
+                }
+            }
+        }
+    }
+
     if let Some(raw) = update.get("rawInput") {
-        for key in ["path", "file", "filePath", "target_file"] {
+        for key in ["path", "file", "filePath", "target_file", "fileName"] {
             if let Some(p) = raw.get(key).and_then(Value::as_str) {
                 let pb = PathBuf::from(p);
                 if !paths.contains(&pb) {
@@ -1547,7 +1558,190 @@ fn format_edit_title(raw_title: &str, paths: &[PathBuf]) -> String {
     if names.is_empty() {
         return raw_title.to_string();
     }
-    format!("Editando {}", names.join(", "))
+    if names.len() <= 2 {
+        format!("Editando {}", names.join(", "))
+    } else {
+        format!("Editando {} (+{} arquivos)", names[0], names.len() - 1)
+    }
+}
+
+fn extract_tool_detail(update: &Value, tool_kind: ActivityKind, paths: &[PathBuf]) -> String {
+    if tool_kind == ActivityKind::RunCommand {
+        if let Some(raw) = update.get("rawInput") {
+            if let Some(cmd) = raw.get("command").and_then(Value::as_str) {
+                return cmd.trim().to_string();
+            }
+            if let Some(cmd) = raw
+                .get("commands")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+            {
+                return cmd.trim().to_string();
+            }
+        }
+    }
+    if tool_kind == ActivityKind::EditFile && paths.len() > 1 {
+        return paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if let Some(first) = paths.first() {
+        return first.display().to_string();
+    }
+    if let Some(raw) = update.get("rawInput") {
+        for key in ["url", "query", "pattern", "description"] {
+            if let Some(s) = raw.get(key).and_then(Value::as_str) {
+                if !s.trim().is_empty() {
+                    return s.trim().to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn format_diff_entry(path: &str, old_text: &str, new_text: &str) -> (usize, usize, String) {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old_text, new_text);
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    let mut out = format!("=== {path} ===\n");
+    let mut line_count = 0usize;
+    const MAX_DIFF_LINES: usize = 220;
+
+    for group in diff.grouped_ops(3) {
+        if line_count >= MAX_DIFF_LINES {
+            out.push_str("... (diff truncado para visualização)\n");
+            break;
+        }
+        let (mut old_start, mut new_start) = (1usize, 1usize);
+        if let Some(first_op) = group.first() {
+            old_start = first_op.old_range().start + 1;
+            new_start = first_op.new_range().start + 1;
+        }
+        let old_len: usize = group.iter().map(|op| op.old_range().len()).sum();
+        let new_len: usize = group.iter().map(|op| op.new_range().len()).sum();
+        out.push_str(&format!("@@ -{old_start},{old_len} +{new_start},{new_len} @@\n"));
+        for op in group {
+            for change in diff.iter_changes(&op) {
+                let sign = match change.tag() {
+                    ChangeTag::Delete => {
+                        deletions += 1;
+                        '-'
+                    }
+                    ChangeTag::Insert => {
+                        additions += 1;
+                        '+'
+                    }
+                    ChangeTag::Equal => ' ',
+                };
+                if line_count < MAX_DIFF_LINES {
+                    let val = change.value().trim_end_matches(['\r', '\n']);
+                    out.push(sign);
+                    out.push_str(val);
+                    out.push('\n');
+                    line_count += 1;
+                }
+            }
+        }
+    }
+    (additions, deletions, out)
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max_chars).collect();
+    format!("{head}\n... (saída truncada: {total} caracteres)")
+}
+
+fn extract_tool_update_payload(update: &Value) -> (usize, usize, String, bool) {
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    let mut diff_blocks = Vec::new();
+    let mut text_blocks = Vec::new();
+
+    if let Some(arr) = update.get("content").and_then(Value::as_array) {
+        for item in arr {
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+            if kind == "diff" {
+                let path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("arquivo");
+                let old_text = item.get("oldText").and_then(Value::as_str).unwrap_or("");
+                let new_text = item.get("newText").and_then(Value::as_str).unwrap_or("");
+                let (add, del, formatted) = format_diff_entry(path, old_text, new_text);
+                additions += add;
+                deletions += del;
+                diff_blocks.push(formatted);
+            } else if let Some(txt) = item
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+            {
+                if !txt.is_empty() {
+                    text_blocks.push(txt.to_string());
+                }
+            }
+        }
+    }
+
+    let raw_out = update.get("rawOutput");
+    let is_rejected = raw_out
+        .and_then(|r| r.get("code"))
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.eq_ignore_ascii_case("rejected"));
+
+    if !diff_blocks.is_empty() {
+        let combined = diff_blocks.join("\n");
+        return (additions, deletions, truncate_preview(&combined, 24_000), is_rejected);
+    }
+
+    if let Some(raw) = raw_out {
+        if let Some(msg) = raw.get("message").and_then(Value::as_str) {
+            if !msg.trim().is_empty() {
+                return (0, 0, msg.trim().to_string(), is_rejected);
+            }
+        }
+        let is_shell = raw.get("contents").and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter()
+                .any(|c| c.get("type").and_then(Value::as_str) == Some("shell_exit"))
+        });
+        if is_shell {
+            let shell_text = raw
+                .get("detailedContent")
+                .or_else(|| raw.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !shell_text.trim().is_empty() {
+                return (0, 0, truncate_preview(shell_text, 16_000), is_rejected);
+            }
+        } else if text_blocks.is_empty() {
+            if let Some(read_text) = raw.get("content").and_then(Value::as_str) {
+                let line_count = read_text.lines().count();
+                let preview = read_text
+                    .lines()
+                    .take(24)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let suffix = if line_count > 24 {
+                    format!("\n... ({line_count} linhas no total)")
+                } else {
+                    String::new()
+                };
+                return (0, 0, format!("{preview}{suffix}"), is_rejected);
+            }
+        }
+    }
+
+    let joined = text_blocks.join("");
+    (0, 0, truncate_preview(&joined, 16_000), is_rejected)
 }
 
 pub fn emit_session_update_events(
@@ -1616,6 +1810,7 @@ pub fn emit_session_update_events(
             };
             let paths = extract_patch_paths(update);
             let file_path = paths.first().cloned();
+            let detail = extract_tool_detail(update, tool_kind, &paths);
             let title = if is_patch {
                 format_edit_title(raw_title, &paths)
             } else {
@@ -1631,7 +1826,7 @@ pub fn emit_session_update_events(
                 activity_id,
                 kind: tool_kind,
                 title,
-                detail: String::new(),
+                detail,
                 file_path,
             });
         }
@@ -1641,15 +1836,17 @@ pub fn emit_session_update_events(
                 .and_then(Value::as_str)
                 .unwrap_or("tool")
                 .to_string();
-            let status = match update
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("completed")
-            {
-                "in_progress" | "pending" => ActivityStatus::Running,
-                "failed" | "error" => ActivityStatus::Failed,
-                "cancelled" => ActivityStatus::Denied,
-                _ => ActivityStatus::Completed,
+            let (additions, deletions, output_preview, is_rejected) =
+                extract_tool_update_payload(update);
+            let status = if is_rejected {
+                ActivityStatus::Denied
+            } else {
+                match update.get("status").and_then(Value::as_str) {
+                    None | Some("in_progress") | Some("pending") => ActivityStatus::Running,
+                    Some("failed") | Some("error") => ActivityStatus::Failed,
+                    Some("cancelled") => ActivityStatus::Denied,
+                    Some(_) => ActivityStatus::Completed,
+                }
             };
             let paths = extract_patch_paths(update);
             let file_path = paths.first().cloned();
@@ -1664,9 +1861,9 @@ pub fn emit_session_update_events(
                 status,
                 title,
                 file_path,
-                additions: 0,
-                deletions: 0,
-                output_preview: String::new(),
+                additions,
+                deletions,
+                output_preview,
             });
         }
         "plan" => {
@@ -2060,6 +2257,113 @@ mod tests {
                 title,
                 ..
             } if title == "Editando index.html"
+        ));
+    }
+
+    #[test]
+    fn parses_real_phase1_tool_streaming_diffs_and_rejection() {
+        let diag = DiagnosticsHub::in_memory();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sid = Uuid::new_v4();
+
+        // 1. tool_call execute with rawInput.command
+        emit_session_update_events(
+            sid,
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "cmd-1",
+                    "title": "Install project dependencies",
+                    "kind": "execute",
+                    "status": "pending",
+                    "rawInput": { "command": "bun install", "description": "Install project dependencies" }
+                }
+            }),
+            &tx,
+            &diag,
+        );
+
+        // 2. intermediate tool_call_update WITHOUT status must remain Running
+        emit_session_update_events(
+            sid,
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "cmd-1",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "bun install v1.3.3\n" } }]
+                }
+            }),
+            &tx,
+            &diag,
+        );
+
+        // 3. structured diff update
+        emit_session_update_events(
+            sid,
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "patch-1",
+                    "status": "completed",
+                    "content": [{
+                        "type": "diff",
+                        "path": "src/App.vue",
+                        "oldText": "<template>old</template>\n",
+                        "newText": "<template>\n  <div>new</div>\n</template>\n"
+                    }]
+                }
+            }),
+            &tx,
+            &diag,
+        );
+
+        // 4. rejected tool update
+        emit_session_update_events(
+            sid,
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "cmd-2",
+                    "status": "failed",
+                    "rawOutput": { "message": "The user rejected this tool call.", "code": "rejected" }
+                }
+            }),
+            &tx,
+            &diag,
+        );
+
+        let _status = rx.try_recv().expect("status");
+        let ev_start = rx.try_recv().expect("start");
+        let ev_stream = rx.try_recv().expect("stream");
+        let ev_diff = rx.try_recv().expect("diff");
+        let ev_rej = rx.try_recv().expect("rej");
+
+        assert!(matches!(ev_start, AgentEvent::ActivityStarted { detail, .. } if detail == "bun install"));
+        assert!(matches!(
+            ev_stream,
+            AgentEvent::ActivityUpdated {
+                status: ActivityStatus::Running,
+                output_preview,
+                ..
+            } if output_preview.contains("bun install v1.3.3")
+        ));
+        assert!(matches!(
+            ev_diff,
+            AgentEvent::ActivityUpdated {
+                status: ActivityStatus::Completed,
+                additions: 3,
+                deletions: 1,
+                output_preview,
+                ..
+            } if output_preview.contains("=== src/App.vue ===") && output_preview.contains("+  <div>new</div>")
+        ));
+        assert!(matches!(
+            ev_rej,
+            AgentEvent::ActivityUpdated {
+                status: ActivityStatus::Denied,
+                output_preview,
+                ..
+            } if output_preview.contains("rejected")
         ));
     }
 

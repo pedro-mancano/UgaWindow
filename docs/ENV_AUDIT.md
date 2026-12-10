@@ -38,7 +38,7 @@
 
 - **Git:** `git version 2.46.0.windows.1` (**OK** no ambiente de dev; opcional em runtime apenas para Worktrees).
 - **VS Code:** `C:\Users\pedro\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd` (opcional em runtime apenas para botão "Abrir externamente").
-- O UgaWindow calcula diffs (`similar` + snapshot/gix) e visualiza/edita arquivos (`syntect`) nativamente em Rust puro, sem exigir `git` ou `code` na máquina do usuário.
+- O UgaWindow calcula diffs (`similar` + snapshot/gix) nativamente em Rust puro e visualiza/edita arquivos no frontend (`Shiki`), sem exigir `git` ou `code` na máquina do usuário.
 
 ---
 

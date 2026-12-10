@@ -26,7 +26,7 @@ description: >-
 
 ## 4. Permission Requests via `oneshot`
 - When the runtime requests tool/command approval, generate a `tokio::sync::oneshot::channel::<PermissionDecision>()`.
-- Send the request payload + `oneshot::Sender` to the UI via `mpsc` and call `ctx.request_repaint()`.
+- Send the request payload + `oneshot::Sender` to the UI/state and emit the `session:event` Tauri event (`app.emit`).
 - Await the `oneshot::Receiver` inside `tokio::select!` alongside the session `CancellationToken`. Fail closed (deny) if the receiver is dropped or cancelled.
 
 ## 5. Auth Errors & Defensive Parsing

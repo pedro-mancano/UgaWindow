@@ -85,6 +85,7 @@ async function handleProseClick(event: MouseEvent) {
   const copyBtn = target.closest<HTMLButtonElement>('.uga-code-copy');
   if (copyBtn) {
     const encoded = copyBtn.dataset.code ?? '';
+    if (!encoded) return;
     try {
       await platform.copyClipboard(decodeURIComponent(encoded));
       const orig = copyBtn.textContent;
@@ -120,18 +121,18 @@ async function handleProseClick(event: MouseEvent) {
 </script>
 
 <template>
-  <article class="group space-y-1.5">
+  <article class="group min-w-0 w-full max-w-full space-y-2">
     <!-- Fusion routing note -->
     <div
       v-if="message.telemetry?.fusion_routing_note"
-      class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]"
+      class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
     >
-      <Sparkles class="h-3 w-3 text-[var(--accent)]" />
-      <span>{{ message.telemetry.fusion_routing_note }}</span>
+      <Sparkles class="h-3 w-3 shrink-0 text-[var(--accent)]" :stroke-width="1.6" />
+      <span class="truncate">{{ message.telemetry.fusion_routing_note }}</span>
     </div>
 
     <!-- Interleaved blocks -->
-    <div class="space-y-2" @click="handleProseClick">
+    <div class="min-w-0 w-full max-w-full space-y-2.5" @click="handleProseClick">
       <template v-for="(block, idx) in normalizedBlocks" :key="idx">
         <ActivityTimeline
           v-if="'Activities' in block"
@@ -139,14 +140,14 @@ async function handleProseClick(event: MouseEvent) {
         />
         <div
           v-else-if="'Text' in block && block.Text.trim().length > 0"
-          class="prose-agent select-text text-[13.5px] leading-[1.6] text-[var(--text-primary)]"
+          class="prose-agent select-text text-[13.5px] leading-[1.62] text-[var(--text-primary)]"
           v-html="renderMarkdown(block.Text, theme)"
         />
       </template>
 
       <div
         v-if="message.streaming && normalizedBlocks.length === 0"
-        class="flex items-center gap-2 py-1 text-[13px] text-[var(--text-muted)]"
+        class="flex items-center gap-2 py-1.5 text-[12.5px] text-[var(--text-secondary)]"
       >
         <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
         <span>Gerando resposta...</span>

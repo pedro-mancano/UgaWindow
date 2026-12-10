@@ -214,8 +214,8 @@ impl CopilotBackend for MockBackend {
         });
 
         let thought_chunks = [
-            "Inspecionando arquivos do workspace e anexos `@arquivo`...\n",
-            "Verificando plano de execução e necessidades de permissão.\n",
+            "**Analisando workspace**\n\nInspecionando arquivos do projeto e dependências configuradas no manifesto.\n\n",
+            "**Planejando alterações**\n\nVerificando plano de execução, diffs e necessidades de permissão antes de rodar comandos.\n",
         ];
         for chunk in thought_chunks {
             if Self::sleep_or_cancel(90, &cancel).await {
@@ -285,8 +285,8 @@ impl CopilotBackend for MockBackend {
             session_id,
             activity_id: cmd_activity_id.clone(),
             kind: ActivityKind::RunCommand,
-            title: format!("Executar `{simulated_cmd}`"),
-            detail: req.working_dir.display().to_string(),
+            title: String::from("Validar compilação do workspace"),
+            detail: simulated_cmd.clone(),
             file_path: None,
         });
 
@@ -433,13 +433,59 @@ impl CopilotBackend for MockBackend {
 
         let _ = tx.send(AgentEvent::ActivityUpdated {
             session_id,
+            activity_id: cmd_activity_id.clone(),
+            status: ActivityStatus::Running,
+            title: None,
+            file_path: None,
+            additions: 0,
+            deletions: 0,
+            output_preview: format!(
+                "$ {simulated_cmd}\n   Compiling uga_window v0.1.0 ({})\n",
+                req.working_dir.display()
+            ),
+        });
+        if Self::sleep_or_cancel(90, &cancel).await {
+            let _ = tx.send(AgentEvent::Cancelled { session_id });
+            return Err(BackendError::Cancelled);
+        }
+        let _ = tx.send(AgentEvent::ActivityUpdated {
+            session_id,
             activity_id: cmd_activity_id,
             status: ActivityStatus::Completed,
             title: None,
             file_path: None,
             additions: 0,
             deletions: 0,
-            output_preview: String::from("Exit code 0 (simulado)"),
+            output_preview: format!(
+                "$ {simulated_cmd}\n   Compiling uga_window v0.1.0 ({})\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.42s — long_diagnostic_line_example=abcdefghijklmnopqrstuvwxyz0123456789_verification_overflow_guard\n<shellId: 0 completed with exit code 0>",
+                req.working_dir.display()
+            ),
+        });
+
+        let edit_activity_id = format!("edit-{}", Uuid::new_v4());
+        let _ = tx.send(AgentEvent::ActivityStarted {
+            session_id,
+            activity_id: edit_activity_id.clone(),
+            kind: ActivityKind::EditFile,
+            title: String::from("Editando NoteCard.vue"),
+            detail: String::from("src/components/NoteCard.vue"),
+            file_path: Some(req.working_dir.join("src/components/NoteCard.vue")),
+        });
+        if Self::sleep_or_cancel(70, &cancel).await {
+            let _ = tx.send(AgentEvent::Cancelled { session_id });
+            return Err(BackendError::Cancelled);
+        }
+        let _ = tx.send(AgentEvent::ActivityUpdated {
+            session_id,
+            activity_id: edit_activity_id,
+            status: ActivityStatus::Completed,
+            title: Some(String::from("Editando NoteCard.vue")),
+            file_path: Some(req.working_dir.join("src/components/NoteCard.vue")),
+            additions: 4,
+            deletions: 1,
+            output_preview: String::from(
+                "=== src/components/NoteCard.vue ===\n@@ -12,4 +12,7 @@\n   <article class=\"note-card\">\n-    <h3>{{ note.title }}</h3>\n+    <div class=\"note-card__header\">\n+      <h3>{{ note.title }}</h3>\n+      <span class=\"badge\">Markdown</span>\n+    </div>\n   </article>",
+            ),
         });
 
         let attachment_summary = if req.attachments.is_empty() {

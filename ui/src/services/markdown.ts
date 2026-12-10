@@ -105,9 +105,12 @@ export function renderMarkdown(source: string, theme: ThemeMode): string {
     const lang = (token.info || '').trim().split(/\s+/)[0] || 'text';
     const rawCode = token.content;
     const highlighted = highlightCodeSync(rawCode, lang, theme);
-    const encoded = btoa(unescape(encodeURIComponent(rawCode)));
-    return `<div class="uga-code-block"><div class="uga-code-header"><span>${escapeHtml(lang)}</span><button class="uga-code-copy" data-copy-b64="${encoded}">Copiar</button></div><div class="uga-code-body">${highlighted}</div></div>`;
+  const encoded = encodeURIComponent(rawCode);
+  return `<div class="uga-code-block"><div class="uga-code-header"><span>${escapeHtml(lang)}</span><button type="button" class="uga-code-copy" data-code="${encoded}">Copiar</button></div><div class="uga-code-body">${highlighted}</div></div>`;
   };
+
+  md.renderer.rules.table_open = () => '<div class="uga-table-wrap"><table>';
+  md.renderer.rules.table_close = () => '</table></div>';
 
   md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
     const token = tokens[idx];

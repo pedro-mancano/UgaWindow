@@ -17,6 +17,7 @@ const sessionStore = useSessionStore();
 const runnerStore = useRunnerStore();
 
 const outputRef = ref<HTMLElement | null>(null);
+const wrapLines = ref(false);
 
 const sessionId = computed(() => sessionStore.activeSessionId);
 const tabs = computed(() =>
@@ -198,7 +199,7 @@ function sendOutputToCopilot() {
       <div
         v-if="activeTab"
         ref="outputRef"
-        class="flex-1 overflow-auto bg-[var(--bg-base)] p-2.5 font-mono text-[11.5px] leading-[1.45] select-text"
+        class="min-w-0 flex-1 overflow-auto bg-[var(--bg-terminal)] p-2.5 font-mono text-[11.5px] leading-[1.48] select-text"
       >
         <div
           v-if="activeTab.lines.length === 0"
@@ -209,7 +210,7 @@ function sendOutputToCopilot() {
         <div
           v-for="([spans], idx) in activeTab.lines"
           :key="idx"
-          class="whitespace-pre-wrap break-all"
+          :class="wrapLines ? 'whitespace-pre-wrap break-words' : 'min-w-max whitespace-pre'"
         >
           <span
             v-for="(sp, sIdx) in spans"
@@ -222,7 +223,7 @@ function sendOutputToCopilot() {
       <!-- Footer -->
       <div
         v-if="activeTab"
-        class="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px]"
+        class="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px]"
       >
         <span class="font-mono text-[var(--text-muted)]">
           {{
@@ -233,15 +234,29 @@ function sendOutputToCopilot() {
                 : 'Pronto'
           }}
         </span>
-        <button
-          type="button"
-          :disabled="activeTab.lines.length === 0"
-          class="inline-flex items-center gap-1 rounded border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-          @click="sendOutputToCopilot"
-        >
-          <Send class="h-3 w-3" />
-          Enviar saída para o Copilot
-        </button>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            class="rounded border px-2 py-0.5 text-[10.5px] transition"
+            :class="
+              wrapLines
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+            "
+            @click="wrapLines = !wrapLines"
+          >
+            Quebrar linha
+          </button>
+          <button
+            type="button"
+            :disabled="activeTab.lines.length === 0"
+            class="inline-flex items-center gap-1 rounded border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            @click="sendOutputToCopilot"
+          >
+            <Send class="h-3 w-3" />
+            Enviar ao Copilot
+          </button>
+        </div>
       </div>
     </template>
   </div>

@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  Square,
 } from 'lucide-vue-next';
 import { ipc, platform } from '../services/tauri';
 import { useAppStore } from '../stores/appStore';
@@ -127,6 +128,15 @@ async function restartCurrent() {
     const restarted = await ipc.restartSession(session.value.id);
     sessionStore.upsertSession(restarted);
     appStore.showToast('Sessão reiniciada');
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
+}
+
+async function cancelTurn() {
+  if (!session.value) return;
+  try {
+    await ipc.cancelTurn(session.value.id);
   } catch (err) {
     appStore.showToast(String(err), true);
   }
@@ -286,19 +296,19 @@ async function submitEditMessage(msgId: string) {
     <template v-else>
       <div
         ref="scrollContainerRef"
-        class="relative flex-1 overflow-y-auto px-5 py-5"
+        class="relative min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-5"
         @scroll="handleScroll"
       >
         <div
-          class="mx-auto space-y-5"
+          class="mx-auto min-w-0 w-full space-y-5"
           style="max-width: var(--timeline-max-w)"
         >
           <template v-for="msg in session.messages" :key="msg.id">
             <!-- User message -->
-            <div v-if="msg.role === 'User'" class="group flex flex-col items-end gap-1">
+            <div v-if="msg.role === 'User'" class="group flex min-w-0 flex-col items-end gap-1">
               <div
                 v-if="editingMsgId === msg.id"
-                class="w-full max-w-[85%] rounded-xl border border-[var(--accent)] bg-[var(--bg-surface)] p-3"
+                class="min-w-0 w-full max-w-[85%] rounded-xl border border-[var(--accent)] bg-[var(--bg-surface)] p-3"
               >
                 <textarea
                   v-model="editingText"
@@ -328,7 +338,7 @@ async function submitEditMessage(msgId: string) {
 
               <div
                 v-else
-                class="max-w-[85%] rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[13.5px] leading-[1.5] text-[var(--text-primary)] select-text"
+                class="min-w-0 max-w-[85%] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[13.5px] leading-[1.5] text-[var(--text-primary)] select-text"
               >
                 <div class="whitespace-pre-wrap break-words">{{ msg.content }}</div>
                 <div
@@ -370,16 +380,35 @@ async function submitEditMessage(msgId: string) {
             <AssistantMessage v-else :message="msg" />
           </template>
 
-          <!-- Live step timer -->
+          <!-- Live execution status bar -->
           <div
             v-if="isBusy"
-            class="flex items-center gap-2 text-[12px] text-[var(--text-muted)]"
+            class="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 px-3.5 py-2 text-[12px]"
           >
-            <Loader2 class="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-            <span>{{ statusSummary || 'Processando turno...' }}</span>
-            <span v-if="elapsedSeconds !== null" class="font-mono tabular-nums">
-              · {{ elapsedSeconds }}s
-            </span>
+            <div class="flex min-w-0 items-center gap-2.5">
+              <span class="relative flex h-2.5 w-2.5 shrink-0">
+                <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--accent)] opacity-60" />
+                <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
+              </span>
+              <span class="min-w-0 truncate font-medium text-[var(--text-primary)]">
+                {{ statusSummary || 'Processando turno...' }}
+              </span>
+              <span
+                v-if="elapsedSeconds !== null"
+                class="shrink-0 rounded bg-[var(--bg-base)]/70 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]"
+              >
+                {{ elapsedSeconds }}s
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-base)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--danger)]/50 hover:text-[var(--danger)]"
+              @click="cancelTurn"
+            >
+              <Square class="h-2.5 w-2.5 fill-current" />
+              Parar
+            </button>
           </div>
 
           <!-- Plan Checklist -->

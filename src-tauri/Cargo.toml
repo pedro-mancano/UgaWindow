@@ -1,6 +1,6 @@
 [package]
 name = "uga_window_tauri"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2021"
 description = "Shell Tauri v2 portátil para o UgaWindow"
 
@@ -15,7 +15,7 @@ tauri-build = { version = "2", features = [] }
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-uga_window = { path = "..", default-features = false }
+uga_window = { path = ".." }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
