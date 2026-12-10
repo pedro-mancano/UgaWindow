@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import { ipc } from '../services/tauri';
+import { ipc, type WorkspaceFilesUpdatedPayload } from '../services/tauri';
 import type {
   ActivityKind,
   AgentActivity,
@@ -12,6 +12,7 @@ import type {
   PermissionRequest,
   Project,
   PromptQueueState,
+  RestoreSessionResult,
   Session,
   SessionConfigPatch,
   SessionStreamEvent,
@@ -250,6 +251,24 @@ export const useSessionStore = defineStore('session', () => {
         }
         break;
       }
+      case 'activity_approval_updated': {
+        if (!sess) break;
+        for (let m = sess.messages.length - 1; m >= 0; m--) {
+          const msg = sess.messages[m];
+          if (!msg || msg.role !== 'Assistant') continue;
+          for (let i = msg.blocks.length - 1; i >= 0; i--) {
+            const b = msg.blocks[i];
+            if (b && 'Activities' in b) {
+              const act = b.Activities.find((a: AgentActivity) => a.id === ev.activity_id);
+              if (act) {
+                act.approval_status = ev.approval_status;
+                return;
+              }
+            }
+          }
+        }
+        break;
+      }
       case 'permission_requested': {
         if (sess) {
           sess.status = { AwaitingPermission: { summary: ev.request.title } };
@@ -332,11 +351,26 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  function handleWorkspaceFilesUpdated(payload: WorkspaceFilesUpdatedPayload) {
+    workspaceFilesBySession.value[payload.session_id] = payload.files;
+  }
+
+  function refreshWorkspaceFilesAsync(sessionId: string) {
+    void ipc
+      .listWorkspaceFiles(sessionId)
+      .then((files) => {
+        if (files.length > 0 || !workspaceFilesBySession.value[sessionId]) {
+          workspaceFilesBySession.value[sessionId] = files;
+        }
+      })
+      .catch(() => {});
+  }
+
   async function selectSession(sessionId: string) {
     activeSessionId.value = sessionId;
     await ipc.selectSession(sessionId);
     if (!workspaceFilesBySession.value[sessionId]) {
-      workspaceFilesBySession.value[sessionId] = await ipc.listWorkspaceFiles(sessionId);
+      refreshWorkspaceFilesAsync(sessionId);
     }
   }
 
@@ -354,7 +388,7 @@ export const useSessionStore = defineStore('session', () => {
     }
     upsertSession(sess);
     activeSessionId.value = sess.id;
-    workspaceFilesBySession.value[sess.id] = await ipc.listWorkspaceFiles(sess.id);
+    refreshWorkspaceFilesAsync(sess.id);
     return sess;
   }
 
@@ -362,7 +396,7 @@ export const useSessionStore = defineStore('session', () => {
     const sess = await ipc.createSession(projectId, useWorktree);
     upsertSession(sess);
     activeSessionId.value = sess.id;
-    workspaceFilesBySession.value[sess.id] = await ipc.listWorkspaceFiles(sess.id);
+    refreshWorkspaceFilesAsync(sess.id);
     return sess;
   }
 
@@ -372,6 +406,30 @@ export const useSessionStore = defineStore('session', () => {
     activeSessionId.value = sess.id;
     workspaceFilesBySession.value[sess.id] = [];
     return sess;
+  }
+
+  async function forkSession(
+    sessionId: string,
+    upToMessageId: string | null = null,
+    useWorktree = false,
+  ): Promise<Session> {
+    const forked = await ipc.forkSession(sessionId, upToMessageId, useWorktree);
+    upsertSession(forked);
+    activeSessionId.value = forked.id;
+    refreshWorkspaceFilesAsync(forked.id);
+    return forked;
+  }
+
+  async function restoreToMessage(
+    sessionId: string,
+    messageId: string,
+  ): Promise<RestoreSessionResult> {
+    const res = await ipc.restoreToMessage(sessionId, messageId);
+    upsertSession(res.session);
+    if (res.restored_prompt) {
+      draft.value = res.restored_prompt;
+    }
+    return res;
   }
 
   async function updateConfig(sessionId: string, patch: SessionConfigPatch) {
@@ -437,10 +495,13 @@ export const useSessionStore = defineStore('session', () => {
     upsertSession,
     handleStreamEvent,
     handleChangesUpdated,
+    handleWorkspaceFilesUpdated,
     selectSession,
     openProjectFolder,
     createSession,
     createChatSession,
+    forkSession,
+    restoreToMessage,
     updateConfig,
     respondPermission,
     openFileInViewer,

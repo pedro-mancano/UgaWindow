@@ -31,9 +31,7 @@ if (-not (Test-Path $exeSource)) {
 Write-Host "[3/5] Assembling portable folder at $OutDir..."
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 New-Item -ItemType Directory -Force -Path "$OutDir/bin" | Out-Null
-New-Item -ItemType Directory -Force -Path "$OutDir/data" | Out-Null
-New-Item -ItemType Directory -Force -Path "$OutDir/data/logs" | Out-Null
-New-Item -ItemType Directory -Force -Path "$OutDir/data/webview2" | Out-Null
+if (Test-Path "$OutDir/data") { Remove-Item -Recurse -Force "$OutDir/data" }
 
 Copy-Item $exeSource "$OutDir/UgaWindow.exe" -Force
 

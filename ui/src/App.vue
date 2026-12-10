@@ -212,6 +212,9 @@ onMounted(async () => {
     await events.onChangesUpdated((val) => {
       sessionStore.handleChangesUpdated(val);
     }),
+    await events.onWorkspaceFilesUpdated((val) => {
+      sessionStore.handleWorkspaceFilesUpdated(val);
+    }),
     await events.onRunnerOutput((val) => {
       runnerStore.handleOutput(val);
     }),
@@ -255,8 +258,11 @@ onMounted(async () => {
     if (boot.active_session_id) {
       appStore.pushNav({ kind: 'session', sessionId: boot.active_session_id });
       runnerStore.ensureTabs(boot.active_session_id);
-      sessionStore.workspaceFilesBySession[boot.active_session_id] =
-        await ipc.listWorkspaceFiles(boot.active_session_id);
+      void ipc.listWorkspaceFiles(boot.active_session_id).then((files) => {
+        if (files.length > 0 || !sessionStore.workspaceFilesBySession[boot.active_session_id!]) {
+          sessionStore.workspaceFilesBySession[boot.active_session_id!] = files;
+        }
+      });
     }
   } catch (err) {
     appStore.showToast(`Falha ao inicializar: ${String(err)}`, true);

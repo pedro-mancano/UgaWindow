@@ -39,7 +39,8 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// Resolve os diretórios a partir da pasta do executável atual (`std::env::current_exe()`).
+    /// Resolve os diretórios a partir da pasta do executável atual (`std::env::current_exe()`),
+    /// usando `%APPDATA%\UgaWindow\` como diretório persistente padrão para histórico e configs.
     pub fn detect(data_dir_override: Option<PathBuf>) -> Result<Self> {
         let exe_path =
             std::env::current_exe().context("Não foi possível localizar o executável atual")?;
@@ -47,7 +48,60 @@ impl AppPaths {
             .parent()
             .map(Path::to_path_buf)
             .context("Executável sem diretório pai")?;
-        Ok(Self::from_root_with_data_dir(exe_dir, data_dir_override))
+        let using_default_appdata = data_dir_override.is_none();
+        let resolved_data_dir = data_dir_override.or_else(Self::default_user_data_dir);
+        let paths = Self::from_root_with_data_dir(exe_dir.clone(), resolved_data_dir);
+        if using_default_appdata {
+            let _ = Self::migrate_legacy_data_if_needed(&exe_dir.join("data"), &paths.data_dir);
+        }
+        Ok(paths)
+    }
+
+    /// Diretório persistente padrão por usuário (`%APPDATA%\UgaWindow` no Windows)
+    /// para preservar sessões, histórico e configurações entre atualizações.
+    pub fn default_user_data_dir() -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            std::env::var_os("APPDATA")
+                .or_else(|| std::env::var_os("LOCALAPPDATA"))
+                .filter(|v| !v.is_empty())
+                .map(|v| PathBuf::from(v).join("UgaWindow"))
+        }
+        #[cfg(not(windows))]
+        {
+            std::env::var_os("XDG_DATA_HOME")
+                .filter(|v| !v.is_empty())
+                .map(|v| PathBuf::from(v).join("UgaWindow"))
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .filter(|v| !v.is_empty())
+                        .map(|v| PathBuf::from(v).join(".local").join("share").join("UgaWindow"))
+                })
+        }
+    }
+
+    /// Migra dados legados de `<exe_dir>/data/` para `%APPDATA%\UgaWindow\` na primeira execução
+    /// caso o destino ainda não possua estado ou configurações persistidos.
+    pub fn migrate_legacy_data_if_needed(legacy_dir: &Path, target_dir: &Path) -> Result<bool> {
+        if legacy_dir == target_dir || !legacy_dir.exists() {
+            return Ok(false);
+        }
+        let has_legacy_data = legacy_dir.join("state.json").exists()
+            || legacy_dir.join("settings.json").exists()
+            || legacy_dir.join("automations.json").exists()
+            || legacy_dir.join("sessions").exists();
+        if !has_legacy_data {
+            return Ok(false);
+        }
+        let target_initialized = target_dir.join("state.json").exists()
+            || target_dir.join("settings.json").exists()
+            || target_dir.join("automations.json").exists();
+        if target_initialized {
+            return Ok(false);
+        }
+
+        copy_dir_skip_webview2(legacy_dir, target_dir)?;
+        Ok(true)
     }
 
     /// Constrói `AppPaths` a partir de uma raiz arbitrária (útil para testes portáteis).
@@ -180,6 +234,35 @@ pub fn find_in_system_path(binary_name: &str) -> Option<PathBuf> {
     None
 }
 
+fn copy_dir_skip_webview2(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)
+        .with_context(|| format!("Falha ao criar diretório de migração: {}", dst.display()))?;
+    for entry in std::fs::read_dir(src)
+        .with_context(|| format!("Falha ao ler diretório legado: {}", src.display()))?
+    {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        if file_name.to_string_lossy().eq_ignore_ascii_case("webview2") {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&file_name);
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_skip_webview2(&src_path, &dst_path)?;
+        } else if file_type.is_file() && !dst_path.exists() {
+            std::fs::copy(&src_path, &dst_path).with_context(|| {
+                format!(
+                    "Falha ao copiar arquivo legado {} -> {}",
+                    src_path.display(),
+                    dst_path.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +315,47 @@ mod tests {
             .expect("should resolve custom");
         assert_eq!(resolved.source, BinarySource::UserConfigured);
         assert_eq!(resolved.path, custom);
+    }
+
+    #[test]
+    fn migrates_legacy_portable_data_once_without_copying_webview2() {
+        let tmp = TempDir::new().expect("temp dir");
+        let legacy = tmp.path().join("exe_dir").join("data");
+        let target = tmp.path().join("appdata").join("UgaWindow");
+
+        std::fs::create_dir_all(legacy.join("sessions")).expect("legacy sessions");
+        std::fs::create_dir_all(legacy.join("webview2")).expect("legacy webview2");
+        std::fs::write(legacy.join("state.json"), r#"{"projects":[]}"#).expect("state");
+        std::fs::write(legacy.join("settings.json"), r#"{"theme_mode":"dark"}"#).expect("settings");
+        std::fs::write(legacy.join("sessions").join("s1.json"), r#"{"id":"s1"}"#).expect("s1");
+        std::fs::write(legacy.join("webview2").join("cache.bin"), b"ignored").expect("wv");
+
+        let migrated =
+            AppPaths::migrate_legacy_data_if_needed(&legacy, &target).expect("migrate first run");
+        assert!(migrated);
+        assert!(target.join("state.json").is_file());
+        assert!(target.join("settings.json").is_file());
+        assert!(target.join("sessions").join("s1.json").is_file());
+        assert!(!target.join("webview2").exists());
+
+        // Segunda execução não deve sobrescrever alterações já existentes em AppData.
+        std::fs::write(target.join("settings.json"), r#"{"theme_mode":"light"}"#).expect("update");
+        let migrated_again =
+            AppPaths::migrate_legacy_data_if_needed(&legacy, &target).expect("second run");
+        assert!(!migrated_again);
+        assert_eq!(
+            std::fs::read_to_string(target.join("settings.json")).expect("read settings"),
+            r#"{"theme_mode":"light"}"#
+        );
+    }
+
+    #[test]
+    fn default_user_data_dir_points_to_ugawindow() {
+        if let Some(dir) = AppPaths::default_user_data_dir() {
+            assert_eq!(
+                dir.file_name().and_then(|n| n.to_str()),
+                Some("UgaWindow")
+            );
+        }
     }
 }

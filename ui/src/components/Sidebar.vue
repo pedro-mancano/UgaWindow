@@ -10,6 +10,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  GitFork,
   Loader2,
   MessageSquare,
   Pencil,
@@ -116,6 +117,16 @@ async function quickNewSession() {
 async function createInProject(projectId: string, useWorktree: boolean) {
   const sess = await sessionStore.createSession(projectId, useWorktree);
   emit('openSession', sess.id);
+}
+
+async function fork(sessionId: string) {
+  try {
+    const forked = await sessionStore.forkSession(sessionId, null, false);
+    emit('openSession', forked.id);
+    appStore.showToast(`Fork criado: ${forked.title}`);
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
 }
 
 async function removeProject(projectId: string) {
@@ -502,6 +513,13 @@ async function removeSession(sessionId: string) {
                   class="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100"
                   @click.stop
                 >
+                  <button
+                    class="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                    title="Fork (duplicar sessão)"
+                    @click="fork(sess.id)"
+                  >
+                    <GitFork class="h-3 w-3" :stroke-width="1.6" />
+                  </button>
                   <button
                     class="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
                     title="Renomear"

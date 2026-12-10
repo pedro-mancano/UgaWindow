@@ -13,10 +13,10 @@ use crate::state::{AppState, BootstrapPayload, PendingPermissionEntry, PortableP
 use uga_window::copilot::{AgentEvent, LoginEvent, LoginMode, PromptRequest};
 use uga_window::core::diagnostics::{open_logs_folder, LogEntry, LogFilter};
 use uga_window::core::models::{
-    ActivityKind, ActivityStatus, AgentActivity, AppSettings, AssistantBlock, AuthState,
-    AutomationItem, ChatMessage, DiffSummary, EffortLevel, FileAttachment, FileChange,
-    MessageRole, PermissionDecision, PermissionMode, PermissionRequest, PlanChecklist, Project,
-    PromptQueueState, Session, SessionStatus, SessionUsage,
+    ActivityKind, ActivityStatus, AgentActivity, AppSettings, ApprovalStatus, AssistantBlock,
+    AuthState, AutomationItem, ChatMessage, ContextTier, DiffSummary, EffortLevel, FileAttachment,
+    FileChange, MessageRole, PermissionDecision, PermissionMode, PermissionRequest,
+    PlanChecklist, Project, PromptQueueState, Session, SessionStatus, SessionUsage,
 };
 use uga_window::core::state::{delete_session_file, save_session};
 use uga_window::customizations::{
@@ -27,7 +27,7 @@ use uga_window::customizations::{
 use uga_window::runner::{detect_quick_commands, run_command_stream, QuickCommand, RunnerEvent, RunnerTabState};
 use uga_window::workspace::changes::{
     compute_changes, create_optional_worktree, detect_git_branch_sync,
-    open_with_configured_editor, revert_file, WorkspaceSnapshot,
+    open_with_configured_editor, restore_snapshot, revert_file, WorkspaceSnapshot,
 };
 use uga_window::workspace::indexer::{
     read_file_content, write_file_content, IndexedFile, WorkspaceIndex,
@@ -38,8 +38,8 @@ use uga_window::workspace::indexer::{
 pub enum SessionStreamEvent {
     TurnStarted {
         session_id: Uuid,
-        user_message: ChatMessage,
-        assistant_message: ChatMessage,
+        user_message: Box<ChatMessage>,
+        assistant_message: Box<ChatMessage>,
         started_at_ms: i64,
     },
     StatusSummary {
@@ -67,6 +67,11 @@ pub enum SessionStreamEvent {
         additions: usize,
         deletions: usize,
         output_preview: String,
+    },
+    ActivityApprovalUpdated {
+        session_id: Uuid,
+        activity_id: String,
+        approval_status: ApprovalStatus,
     },
     PermissionRequested {
         session_id: Uuid,
@@ -120,11 +125,18 @@ pub struct ToastPayload {
     pub is_error: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RestoreSessionResult {
+    pub session: Session,
+    pub restored_prompt: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionConfigPatch {
     pub agent_mode: Option<String>,
     pub selected_model_id: Option<String>,
     pub selected_effort: Option<EffortLevel>,
+    pub selected_context: Option<ContextTier>,
     pub permission_mode: Option<PermissionMode>,
 }
 
@@ -134,6 +146,12 @@ pub enum PermissionDecisionInput {
     AllowOnce,
     AllowSession,
     Reject { instruction: Option<String> },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceFilesUpdatedPayload {
+    pub session_id: Uuid,
+    pub files: Vec<IndexedFile>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,20 +227,24 @@ async fn ensure_session_workspace_loaded_internal(
     };
 
     let snap_path = state.paths.snapshots_dir.join(format!("{session_id}.json"));
-    let branch = detect_git_branch_sync(&working_dir);
-    let snapshot = match WorkspaceSnapshot::load(&snap_path).await {
-        Ok(s) => s,
+    let wd_for_branch = working_dir.clone();
+    let branch = tokio::task::spawn_blocking(move || detect_git_branch_sync(&wd_for_branch))
+        .await
+        .unwrap_or(None);
+    let (snapshot, snapshot_is_new) = match WorkspaceSnapshot::load(&snap_path).await {
+        Ok(s) => (s, false),
         Err(_) => {
             let s = WorkspaceSnapshot::capture(working_dir.clone())
                 .await
                 .unwrap_or_default();
             let _ = s.save(snap_path).await;
-            s
+            (s, true)
         }
     };
     let index = WorkspaceIndex::build(working_dir.clone())
         .await
         .unwrap_or_default();
+    let files_snapshot = index.files.clone();
 
     state
         .snapshots
@@ -232,7 +254,29 @@ async fn ensure_session_workspace_loaded_internal(
     state.indices.write().await.insert(session_id, index);
     state.branches.write().await.insert(session_id, branch);
 
-    if let Ok((changes, summary)) = compute_changes(working_dir, snapshot).await {
+    let _ = app.emit(
+        "workspace:files_updated",
+        WorkspaceFilesUpdatedPayload {
+            session_id,
+            files: files_snapshot,
+        },
+    );
+
+    if snapshot_is_new {
+        state
+            .changes_by_session
+            .write()
+            .await
+            .insert(session_id, Vec::new());
+        let _ = app.emit(
+            "changes:updated",
+            ChangesUpdatedPayload {
+                session_id,
+                changes: Vec::new(),
+                summary: DiffSummary::default(),
+            },
+        );
+    } else if let Ok((changes, summary)) = compute_changes(working_dir, snapshot).await {
         state
             .changes_by_session
             .write()
@@ -339,7 +383,11 @@ pub async fn bootstrap_state(
     state: State<'_, Arc<AppState>>,
 ) -> Result<BootstrapPayload, String> {
     if let Some(sid) = *state.active_session_id.read().await {
-        ensure_session_workspace_loaded_internal(&app, &state, sid).await;
+        let bg_app = app.clone();
+        let bg_state = Arc::clone(&state);
+        tauri::async_runtime::spawn(async move {
+            ensure_session_workspace_loaded_internal(&bg_app, &bg_state, sid).await;
+        });
     }
     let customizations = refresh_customizations_internal(&app, &state).await;
 
@@ -545,8 +593,9 @@ async fn create_session_internal(
     use_worktree: bool,
 ) -> Result<Session, String> {
     let is_free_chat = project_id.is_nil();
+    let session_id = Uuid::new_v4();
     let root_path = if is_free_chat {
-        let chat_dir = state.paths.data_dir.join("chats");
+        let chat_dir = state.paths.data_dir.join("chats").join(session_id.to_string());
         let _ = tokio::fs::create_dir_all(&chat_dir).await;
         chat_dir
     } else {
@@ -560,7 +609,6 @@ async fn create_session_internal(
             .ok_or_else(|| String::from("Projeto não encontrado"))?
     };
 
-    let session_id = Uuid::new_v4();
     let count = state
         .sessions
         .read()
@@ -623,6 +671,7 @@ async fn create_session_internal(
         agent_mode: String::from("agent"),
         selected_model_id: model_id,
         selected_effort: settings.last_effort,
+        selected_context: settings.last_context,
         created_at: Utc::now(),
         updated_at: Utc::now(),
         messages: Vec::new(),
@@ -639,9 +688,13 @@ async fn create_session_internal(
     let _ = save_session(&state.paths, &session).await;
     state.persist_root().await;
 
-    ensure_session_workspace_loaded_internal(app, state, session_id).await;
-    refresh_customizations_internal(app, state).await;
     let _ = app.emit("session:updated", session.clone());
+    let bg_app = app.clone();
+    let bg_state = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        ensure_session_workspace_loaded_internal(&bg_app, &bg_state, session_id).await;
+        refresh_customizations_internal(&bg_app, &bg_state).await;
+    });
     Ok(session)
 }
 
@@ -664,6 +717,204 @@ pub async fn create_chat_session(
 }
 
 #[tauri::command]
+pub async fn fork_session(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    session_id: Uuid,
+    up_to_message_id: Option<Uuid>,
+    use_worktree: bool,
+) -> Result<Session, String> {
+    let source = {
+        let sessions = state.sessions.read().await;
+        sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+            .ok_or_else(|| String::from("Sessão de origem não encontrada"))?
+    };
+
+    let new_id = Uuid::new_v4();
+    let is_free_chat = source.project_id.is_nil();
+    let project_root = if is_free_chat {
+        source.working_dir.clone()
+    } else {
+        state
+            .projects
+            .read()
+            .await
+            .iter()
+            .find(|p| p.id == source.project_id)
+            .map(|p| p.root_path.clone())
+            .unwrap_or_else(|| source.working_dir.clone())
+    };
+
+    let mut work_dir = source.working_dir.clone();
+    let mut worktree_branch = source.worktree_branch.clone();
+    let mut is_worktree = source.is_worktree;
+
+    if is_free_chat {
+        let chat_dir = state.paths.data_dir.join("chats").join(new_id.to_string());
+        let src_dir = source.working_dir.clone();
+        let dst_dir = chat_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || copy_dir_recursive_sync(&src_dir, &dst_dir)).await;
+        work_dir = chat_dir;
+        worktree_branch = None;
+        is_worktree = false;
+    } else if use_worktree {
+        let wt_base = state.paths.data_dir.join("worktrees");
+        if let Ok((wt_dir, branch)) = create_optional_worktree(&project_root, new_id, &wt_base).await {
+            work_dir = wt_dir;
+            worktree_branch = Some(branch);
+            is_worktree = true;
+        }
+    }
+
+    let mut forked_messages = source.messages.clone();
+    if let Some(target_msg_id) = up_to_message_id {
+        if let Some(pos) = forked_messages.iter().position(|m| m.id == target_msg_id) {
+            let cut = if forked_messages
+                .get(pos + 1)
+                .is_some_and(|next| next.role == MessageRole::Assistant)
+                && forked_messages[pos].role == MessageRole::User
+            {
+                pos + 2
+            } else {
+                pos + 1
+            };
+            forked_messages.truncate(cut);
+        }
+    }
+    for msg in &mut forked_messages {
+        msg.streaming = false;
+    }
+
+    let clean_base_title = source
+        .title
+        .trim_end_matches(" (Fork)")
+        .trim()
+        .to_string();
+    let now = Utc::now();
+    let forked = Session {
+        id: new_id,
+        project_id: source.project_id,
+        title: format!("{clean_base_title} (Fork)"),
+        working_dir: work_dir,
+        is_worktree,
+        worktree_branch,
+        status: SessionStatus::Idle,
+        permission_mode: source.permission_mode,
+        agent_mode: source.agent_mode.clone(),
+        selected_model_id: source.selected_model_id.clone(),
+        selected_effort: source.selected_effort,
+        selected_context: source.selected_context,
+        created_at: now,
+        updated_at: now,
+        messages: forked_messages,
+        diff_summary: source.diff_summary,
+        archived: false,
+        remote_session_id: None,
+        session_allowed_tools: source.session_allowed_tools.clone(),
+        usage: source.usage,
+        plan: source.plan,
+    };
+
+    let src_snap = state.paths.snapshots_dir.join(format!("{session_id}.json"));
+    let dst_snap = state.paths.snapshots_dir.join(format!("{new_id}.json"));
+    if src_snap.is_file() {
+        let _ = tokio::fs::copy(&src_snap, &dst_snap).await;
+    }
+
+    state.sessions.write().await.push(forked.clone());
+    *state.active_session_id.write().await = Some(new_id);
+    let _ = save_session(&state.paths, &forked).await;
+    state.persist_root().await;
+
+    let _ = app.emit("session:updated", forked.clone());
+    let bg_app = app.clone();
+    let bg_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        ensure_session_workspace_loaded_internal(&bg_app, &bg_state, new_id).await;
+        refresh_customizations_internal(&bg_app, &bg_state).await;
+    });
+    Ok(forked)
+}
+
+#[tauri::command]
+pub async fn restore_to_message(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    session_id: Uuid,
+    message_id: Uuid,
+) -> Result<RestoreSessionResult, String> {
+    if let Some(cancel) = state.session_cancels.lock().await.remove(&session_id) {
+        cancel.cancel();
+    }
+    state.pending_permissions.lock().await.remove(&session_id);
+
+    let (working_dir, checkpoint_id, restored_prompt) = {
+        let mut sessions = state.sessions.write().await;
+        let sess = sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| String::from("Sessão não encontrada"))?;
+        let idx = sess
+            .messages
+            .iter()
+            .position(|m| m.id == message_id)
+            .ok_or_else(|| String::from("Mensagem não encontrada"))?;
+
+        let target_msg = &sess.messages[idx];
+        let chk_id = target_msg.checkpoint_id.clone().or_else(|| {
+            sess.messages[..idx]
+                .iter()
+                .rev()
+                .find(|m| m.role == MessageRole::User && m.checkpoint_id.is_some())
+                .and_then(|m| m.checkpoint_id.clone())
+        });
+        let prompt_text = if target_msg.role == MessageRole::User {
+            Some(target_msg.content.clone())
+        } else {
+            None
+        };
+        let cut = if target_msg.role == MessageRole::User {
+            idx
+        } else {
+            idx + 1
+        };
+        sess.messages.truncate(cut);
+        sess.remote_session_id = None;
+        sess.plan = PlanChecklist::default();
+        sess.status = SessionStatus::Idle;
+        sess.updated_at = Utc::now();
+        (sess.working_dir.clone(), chk_id, prompt_text)
+    };
+
+    if let Some(chk) = checkpoint_id {
+        let snap_path = state.paths.snapshots_dir.join(format!("{chk}.json"));
+        if let Ok(snap) = WorkspaceSnapshot::load(&snap_path).await {
+            let _ = restore_snapshot(working_dir, snap).await;
+        }
+    }
+
+    let updated = {
+        let sessions = state.sessions.read().await;
+        sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+            .ok_or_else(|| String::from("Sessão não encontrada"))?
+    };
+    state.persist_session(session_id).await;
+    let _ = app.emit("session:updated", updated.clone());
+    let _ = refresh_changes_internal(&app, &state, session_id).await;
+
+    Ok(RestoreSessionResult {
+        session: updated,
+        restored_prompt,
+    })
+}
+
+#[tauri::command]
 pub async fn select_session(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -671,8 +922,12 @@ pub async fn select_session(
 ) -> Result<(), String> {
     *state.active_session_id.write().await = Some(session_id);
     state.persist_root().await;
-    ensure_session_workspace_loaded_internal(&app, &state, session_id).await;
-    refresh_customizations_internal(&app, &state).await;
+    let bg_app = app.clone();
+    let bg_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        ensure_session_workspace_loaded_internal(&bg_app, &bg_state, session_id).await;
+        refresh_customizations_internal(&bg_app, &bg_state).await;
+    });
     Ok(())
 }
 
@@ -737,7 +992,11 @@ pub async fn unarchive_session(
     *state.active_session_id.write().await = Some(session_id);
     state.persist_session(session_id).await;
     state.persist_root().await;
-    ensure_session_workspace_loaded_internal(&app, &state, session_id).await;
+    let bg_app = app.clone();
+    let bg_state = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        ensure_session_workspace_loaded_internal(&bg_app, &bg_state, session_id).await;
+    });
     Ok(())
 }
 
@@ -810,7 +1069,7 @@ pub fn dispatch_prompt_internal(
     let catalog = state.catalog.read().await.clone();
     let blocked_patterns = state.settings.read().await.blocked_command_patterns.clone();
 
-    let (req, user_msg, assistant_msg) = {
+    let (req, user_msg, assistant_msg, checkpoint_id, prior_working_dir) = {
         let mut sessions = state.sessions.write().await;
         let sess = sessions
             .iter_mut()
@@ -824,6 +1083,18 @@ pub fn dispatch_prompt_internal(
             }
         }
 
+        let working_dir_for_chk = sess.working_dir.clone();
+        let checkpoint_id = if !working_dir_for_chk.as_os_str().is_empty() {
+            Some(format!("chk_{}_{}", session_id, Uuid::new_v4()))
+        } else {
+            None
+        };
+        let seeded_prompt = if sess.remote_session_id.is_none() && !sess.messages.is_empty() {
+            build_seeded_prompt_context(&sess.messages, &prompt)
+        } else {
+            prompt.clone()
+        };
+
         let user_msg = ChatMessage {
             id: Uuid::new_v4(),
             role: MessageRole::User,
@@ -835,6 +1106,7 @@ pub fn dispatch_prompt_internal(
             activities: Vec::new(),
             blocks: Vec::new(),
             telemetry: None,
+            checkpoint_id: checkpoint_id.clone(),
         };
         let model_label = catalog
             .find_model(&sess.selected_model_id)
@@ -857,8 +1129,10 @@ pub fn dispatch_prompt_internal(
             activities: Vec::new(),
             blocks: Vec::new(),
             telemetry: None,
+            checkpoint_id: None,
         };
 
+        let prior_working_dir = sess.working_dir.clone();
         sess.messages.push(user_msg.clone());
         sess.messages.push(assistant_msg.clone());
         sess.status = SessionStatus::Working {
@@ -869,18 +1143,28 @@ pub fn dispatch_prompt_internal(
         let req = PromptRequest {
             session_id,
             remote_session_id: sess.remote_session_id.clone(),
-            working_dir: sess.working_dir.clone(),
-            prompt,
+            working_dir: prior_working_dir.clone(),
+            prompt: seeded_prompt,
             attachments,
             model_id: sess.selected_model_id.clone(),
             effort: sess.selected_effort,
+            context_tier: sess.selected_context,
             permission_mode: sess.permission_mode,
             agent_mode: sess.agent_mode.clone(),
             session_allowed_tools: sess.session_allowed_tools.clone(),
             blocked_patterns,
         };
-        (req, user_msg, assistant_msg)
+        (req, user_msg, assistant_msg, checkpoint_id, prior_working_dir)
     };
+
+    if let Some(chk) = checkpoint_id {
+        if let Ok(snap) = WorkspaceSnapshot::capture(prior_working_dir).await {
+            let chk_path = state.paths.snapshots_dir.join(format!("{chk}.json"));
+            tokio::spawn(async move {
+                let _ = snap.save(chk_path).await;
+            });
+        }
+    }
 
     state.diagnostics.log_state(
         Some(session_id),
@@ -919,8 +1203,8 @@ pub fn dispatch_prompt_internal(
         "session:event",
         SessionStreamEvent::TurnStarted {
             session_id,
-            user_message: user_msg,
-            assistant_message: assistant_msg,
+            user_message: Box::new(user_msg),
+            assistant_message: Box::new(assistant_msg),
             started_at_ms: Utc::now().timestamp_millis(),
         },
     );
@@ -1048,6 +1332,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                             title: String::from("Raciocínio"),
                             detail: String::new(),
                             status: ActivityStatus::Running,
+                            approval_status: None,
                             file_path: None,
                             additions: 0,
                             deletions: 0,
@@ -1122,12 +1407,13 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                     obs.push(title.clone());
                 }
             }
-            let act = AgentActivity {
+            let mut act = AgentActivity {
                 id: activity_id,
                 kind,
                 title: title.clone(),
                 detail,
                 status: ActivityStatus::Running,
+                approval_status: None,
                 file_path,
                 additions: 0,
                 deletions: 0,
@@ -1142,6 +1428,11 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                 .iter_mut()
                 .find(|s| s.id == session_id)
             {
+                if matches!(kind, ActivityKind::RunCommand | ActivityKind::EditFile)
+                    && sess.permission_mode == PermissionMode::Autopilot
+                {
+                    act.approval_status = Some(ApprovalStatus::AutoApproved);
+                }
                 if let Some(msg) = sess
                     .messages
                     .last_mut()
@@ -1242,6 +1533,46 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                 let _ = refresh_changes_internal(app, state, session_id).await;
             }
         }
+        AgentEvent::ActivityApprovalUpdated {
+            session_id,
+            activity_id,
+            approval_status,
+        } => {
+            if !state.session_cancels.lock().await.contains_key(&session_id) {
+                return;
+            }
+            if let Some(sess) = state
+                .sessions
+                .write()
+                .await
+                .iter_mut()
+                .find(|s| s.id == session_id)
+            {
+                'outer: for msg in sess
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .filter(|m| m.role == MessageRole::Assistant)
+                {
+                    for block in msg.blocks.iter_mut().rev() {
+                        if let AssistantBlock::Activities(acts) = block {
+                            if let Some(act) = acts.iter_mut().find(|a| a.id == activity_id) {
+                                act.approval_status = Some(approval_status);
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = app.emit(
+                "session:event",
+                SessionStreamEvent::ActivityApprovalUpdated {
+                    session_id,
+                    activity_id,
+                    approval_status,
+                },
+            );
+        }
         AgentEvent::PermissionRequested {
             session_id,
             request,
@@ -1290,6 +1621,7 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                 title: format!("Autopilot aprovou `{tool_name}`"),
                 detail: target,
                 status: ActivityStatus::Completed,
+                approval_status: Some(ApprovalStatus::AutoApproved),
                 file_path: None,
                 additions: 0,
                 deletions: 0,
@@ -1925,11 +2257,22 @@ pub async fn update_session_config(
                         .default_effort
                         .unwrap_or(spec.supported_efforts[0]);
                 }
+                if !spec.supported_contexts.is_empty()
+                    && !spec.supported_contexts.contains(&sess.selected_context)
+                {
+                    let fallback_ctx = spec.supported_contexts[0];
+                    sess.selected_context = fallback_ctx;
+                    state.settings.write().await.last_context = fallback_ctx;
+                }
             }
         }
         if let Some(eff) = patch.selected_effort {
             sess.selected_effort = eff;
             state.settings.write().await.last_effort = eff;
+        }
+        if let Some(ctx) = patch.selected_context {
+            sess.selected_context = ctx;
+            state.settings.write().await.last_context = ctx;
         }
         if let Some(pm) = patch.permission_mode {
             sess.permission_mode = pm;
@@ -2531,6 +2874,63 @@ pub async fn copy_diagnostic_report(
 #[tauri::command]
 pub async fn open_path_in_explorer(path: PathBuf) -> Result<(), String> {
     open_logs_folder(&path).map_err(|e| e.to_string())
+}
+
+fn copy_dir_recursive_sync(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    if !src.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(
+            name_str.as_ref(),
+            ".git" | "target" | "node_modules" | "dist"
+        ) {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            copy_dir_recursive_sync(&src_path, &dst_path)?;
+        } else if ft.is_file() {
+            let _ = std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn build_seeded_prompt_context(messages: &[ChatMessage], new_prompt: &str) -> String {
+    let mut history_lines = Vec::new();
+    let mut total_chars = 0usize;
+    for msg in messages.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
+        let text = msg.content.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let role_label = match msg.role {
+            MessageRole::User => "User",
+            MessageRole::Assistant => "Assistant",
+            MessageRole::System => "System",
+        };
+        let snippet: String = text.chars().take(800).collect();
+        if total_chars + snippet.len() > 6000 {
+            break;
+        }
+        total_chars += snippet.len();
+        history_lines.push(format!("[{role_label}]: {snippet}"));
+    }
+    if history_lines.is_empty() {
+        return new_prompt.to_string();
+    }
+    format!(
+        "<prior_conversation_context>\n{}\n</prior_conversation_context>\n\n{}",
+        history_lines.join("\n\n"),
+        new_prompt
+    )
 }
 
 #[cfg(test)]

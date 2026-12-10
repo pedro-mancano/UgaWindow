@@ -138,6 +138,39 @@ impl EffortLevel {
     }
 }
 
+/// Tamanho da janela de contexto configurável para modelos compatíveis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTier {
+    #[default]
+    Default,
+    LongContext,
+}
+
+impl ContextTier {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Padrão",
+            Self::LongContext => "Longo (1M)",
+        }
+    }
+
+    pub fn as_cli_value(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::LongContext => "long_context",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "standard" => Some(Self::Default),
+            "long_context" | "long" | "1m" | "extended" => Some(Self::LongContext),
+            _ => None,
+        }
+    }
+}
+
 /// Especificação dinâmica de um modelo obtida do runtime Copilot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -148,6 +181,7 @@ pub struct ModelSpec {
     pub is_fusion: bool,
     pub supported_efforts: Vec<EffortLevel>,
     pub default_effort: Option<EffortLevel>,
+    pub supported_contexts: Vec<ContextTier>,
     pub badge: Option<String>,
 }
 
@@ -160,6 +194,7 @@ impl Default for ModelSpec {
             is_fusion: true,
             supported_efforts: vec![EffortLevel::Standard, EffortLevel::High, EffortLevel::Max],
             default_effort: Some(EffortLevel::Standard),
+            supported_contexts: vec![ContextTier::Default, ContextTier::LongContext],
             badge: Some(String::from("Fusion")),
         }
     }
@@ -182,6 +217,7 @@ pub struct CatalogState {
     pub model_config_id: Option<String>,
     pub effort_config_id: Option<String>,
     pub fusion_tier_config_id: Option<String>,
+    pub context_tier_config_id: Option<String>,
     pub available_commands: Vec<SlashCommandSpec>,
 }
 
@@ -257,6 +293,17 @@ pub enum ActivityStatus {
     Denied,
 }
 
+/// Estado de aprovação de um comando ou edição solicitado pelo Copilot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    ApprovedOnce,
+    ApprovedSession,
+    AutoApproved,
+    Rejected,
+}
+
 /// Card colapsável de trabalho do agente em tempo real.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -266,6 +313,7 @@ pub struct AgentActivity {
     pub title: String,
     pub detail: String,
     pub status: ActivityStatus,
+    pub approval_status: Option<ApprovalStatus>,
     pub file_path: Option<PathBuf>,
     pub additions: usize,
     pub deletions: usize,
@@ -282,6 +330,7 @@ impl Default for AgentActivity {
             title: String::new(),
             detail: String::new(),
             status: ActivityStatus::Running,
+            approval_status: None,
             file_path: None,
             additions: 0,
             deletions: 0,
@@ -845,6 +894,8 @@ pub struct ChatMessage {
     pub activities: Vec<AgentActivity>,
     pub blocks: Vec<AssistantBlock>,
     pub telemetry: Option<TurnTelemetry>,
+    #[serde(default)]
+    pub checkpoint_id: Option<String>,
 }
 
 impl Default for ChatMessage {
@@ -860,6 +911,7 @@ impl Default for ChatMessage {
             activities: Vec::new(),
             blocks: Vec::new(),
             telemetry: None,
+            checkpoint_id: None,
         }
     }
 }
@@ -1010,6 +1062,7 @@ pub struct Session {
     pub agent_mode: String,
     pub selected_model_id: String,
     pub selected_effort: EffortLevel,
+    pub selected_context: ContextTier,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub messages: Vec<ChatMessage>,
@@ -1036,6 +1089,7 @@ impl Default for Session {
             agent_mode: String::from("agent"),
             selected_model_id: String::from("auto"),
             selected_effort: EffortLevel::Standard,
+            selected_context: ContextTier::Default,
             created_at: now,
             updated_at: now,
             messages: Vec::new(),
@@ -1067,6 +1121,7 @@ pub struct AppSettings {
     pub custom_copilot_path: Option<PathBuf>,
     pub last_model_id: String,
     pub last_effort: EffortLevel,
+    pub last_context: ContextTier,
     pub theme_mode: ThemeMode,
     pub ui_scale: f32,
     pub timeline_max_width: f32,
@@ -1087,6 +1142,7 @@ impl Default for AppSettings {
             custom_copilot_path: None,
             last_model_id: String::from("auto"),
             last_effort: EffortLevel::Standard,
+            last_context: ContextTier::Default,
             theme_mode: ThemeMode::Dark,
             ui_scale: 1.0,
             timeline_max_width: 820.0,

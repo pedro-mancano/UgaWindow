@@ -2,7 +2,7 @@
 
 **Mission Control desktop 100% portátil** para o ecossistema **GitHub Copilot**, construído com **Tauri v2 (backend Rust + tokio)** e **Vue 3 + TypeScript + Tailwind CSS v4**.
 
-Inspirado na experiência agent-first do **Antigravity**, **VS Code Agents Window** e **Linear/Zed**: abra pastas de projeto (ou inicie um **Chat livre** sem projeto), acompanhe pensamentos intermediários, chamadas de ferramentas e diffs em tempo real, aprove ações manualmente ou ative o **Autopilot**, e rode comandos em paralelo — tudo em uma pasta portátil autocontida, sem instalador e sem gravar em `%APPDATA%` ou no Registro do Windows.
+Inspirado na experiência agent-first do **Antigravity**, **VS Code Agents Window** e **Linear/Zed**: abra pastas de projeto (ou inicie um **Chat livre** sem projeto), acompanhe pensamentos intermediários, chamadas de ferramentas e diffs em tempo real, aprove ações manualmente ou ative o **Autopilot**, e rode comandos em paralelo — tudo em uma pasta portátil sem instalador e sem tocar no Registro do Windows, persistindo seu histórico e configurações em `%APPDATA%\UgaWindow\` para não perder nada ao atualizar.
 
 ---
 
@@ -10,11 +10,11 @@ Inspirado na experiência agent-first do **Antigravity**, **VS Code Agents Windo
 
 - **100% Portátil (Windows 11):**
   - Compilação estática (`+crt-static`, zero dependência de VC++ Redistributable).
-  - Todo o estado, sessões, snapshots, logs (`./data/logs/`) e perfil do WebView2 (`./data/webview2/`) ficam em `./data/` ao lado do executável.
+  - Todo o histórico, sessões, snapshots, logs (`logs/`) e perfil do WebView2 (`webview2/`) ficam salvos em `%APPDATA%\UgaWindow\` para preservar tudo entre atualizações (com migração automática única caso exista `./data/` legado).
   - Sidecar oficial do GitHub Copilot em `./bin/copilot.exe`.
 - **GitHub Copilot Nativo (ACP):**
-  - Catálogo dinâmico de modelos diretamente do runtime oficial, incluindo **Copilot Fusion** (`Standard` / `High` / `Max`) e modelos individuais (`Low` / `Medium` / `High` / `Max`).
-  - **Timeline viva:** stream de raciocínio (*inner thoughts*), blocos de ferramentas clicáveis, planos de execução ao vivo (`PlanChecklist`), cards de permissão limpos (diffs coloridos e comandos `$`) e edição/reenvio de mensagens.
+  - Catálogo dinâmico de modelos diretamente do runtime oficial, incluindo **Copilot Fusion** (`Standard` / `High` / `Max`), modelos individuais e seleção de **janela de contexto** (`Padrão` / `Longo 1M` via `--context long_context`).
+  - **Timeline viva:** stream de raciocínio (*inner thoughts*), blocos de ferramentas com badge explícito de aprovação (`Aguardando aprovação` / `Aceito` / `Auto-aprovado` / `Recusado`), planos de execução ao vivo (`PlanChecklist`), cards de permissão limpos, **Fork** e **Restore / Rewind** de checkpoints de conversa + arquivos, além de comandos nativos (`/fork`, `/rewind`, `/usage`, `/context`, `/review`, `/security-review`, `/research`, `/fleet`).
   - **Queue & Steer:** enfileire prompts enquanto o agente trabalha (`Queue`) ou redirecione imediatamente (`Steer`).
 - **Workspace & Ferramentas Integradas (sem exigir `git` ou VS Code):**
   - **Changes:** diff engine em Rust puro (`similar` + snapshots) com visualização Unified/Split com **Shiki** e reversão por arquivo.
@@ -27,7 +27,7 @@ Inspirado na experiência agent-first do **Antigravity**, **VS Code Agents Windo
 
 ## Como Usar a Versão Portátil (Release)
 
-1. Baixe o arquivo `UgaWindow-v1.0.0-windows-x64-portable.zip` na página de [Releases](../../releases).
+1. Baixe o arquivo `UgaWindow-v1.2.0-windows-x64-portable.zip` na página de [Releases](../../releases).
 2. Extraia o `.zip` para qualquer pasta (ex.: `C:\Apps\UgaWindow\`).
 3. Dê clique duplo em **`UgaWindow.exe`**.
    - Para testar a interface completa sem login no Copilot, execute via terminal: `.\UgaWindow.exe --mock`

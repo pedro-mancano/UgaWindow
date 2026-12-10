@@ -24,6 +24,7 @@ import type {
   PromptQueueState,
   QueuedPrompt,
   QuickCommand,
+  RestoreSessionResult,
   RunnerOutputPayload,
   RunnerStatusPayload,
   RunnerTabState,
@@ -44,6 +45,13 @@ export const ipc = {
   createSession: (projectId: string, useWorktree: boolean) =>
     invoke<Session>('create_session', { projectId, useWorktree }),
   createChatSession: () => invoke<Session>('create_chat_session'),
+  forkSession: (
+    sessionId: string,
+    upToMessageId: string | null = null,
+    useWorktree = false,
+  ) => invoke<Session>('fork_session', { sessionId, upToMessageId, useWorktree }),
+  restoreToMessage: (sessionId: string, messageId: string) =>
+    invoke<RestoreSessionResult>('restore_to_message', { sessionId, messageId }),
   selectSession: (sessionId: string) => invoke<void>('select_session', { sessionId }),
   renameSession: (sessionId: string, newTitle: string) =>
     invoke<void>('rename_session', { sessionId, newTitle }),
@@ -151,6 +159,11 @@ export const platform = {
   },
 };
 
+export interface WorkspaceFilesUpdatedPayload {
+  session_id: string;
+  files: IndexedFile[];
+}
+
 export interface EventListeners {
   onAuth: (cb: (val: AuthState) => void) => Promise<UnlistenFn>;
   onCatalog: (cb: (val: CatalogState) => void) => Promise<UnlistenFn>;
@@ -160,6 +173,7 @@ export interface EventListeners {
   onSessionUpdated: (cb: (val: Session) => void) => Promise<UnlistenFn>;
   onSessionEvent: (cb: (val: SessionStreamEvent) => void) => Promise<UnlistenFn>;
   onChangesUpdated: (cb: (val: ChangesUpdatedPayload) => void) => Promise<UnlistenFn>;
+  onWorkspaceFilesUpdated: (cb: (val: WorkspaceFilesUpdatedPayload) => void) => Promise<UnlistenFn>;
   onRunnerOutput: (cb: (val: RunnerOutputPayload) => void) => Promise<UnlistenFn>;
   onRunnerStatus: (cb: (val: RunnerStatusPayload) => void) => Promise<UnlistenFn>;
   onCustomizations: (cb: (val: CustomizationsSnapshot) => void) => Promise<UnlistenFn>;
@@ -175,6 +189,8 @@ export const events: EventListeners = {
   onSessionUpdated: (cb) => listen<Session>('session:updated', (e) => cb(e.payload)),
   onSessionEvent: (cb) => listen<SessionStreamEvent>('session:event', (e) => cb(e.payload)),
   onChangesUpdated: (cb) => listen<ChangesUpdatedPayload>('changes:updated', (e) => cb(e.payload)),
+  onWorkspaceFilesUpdated: (cb) =>
+    listen<WorkspaceFilesUpdatedPayload>('workspace:files_updated', (e) => cb(e.payload)),
   onRunnerOutput: (cb) => listen<RunnerOutputPayload>('runner:output', (e) => cb(e.payload)),
   onRunnerStatus: (cb) => listen<RunnerStatusPayload>('runner:status', (e) => cb(e.payload)),
   onCustomizations: (cb) =>

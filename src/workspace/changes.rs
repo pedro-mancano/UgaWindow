@@ -249,6 +249,43 @@ pub fn revert_file_sync(
     Ok(())
 }
 
+/// Restaura todo o workspace para um `WorkspaceSnapshot` de checkpoint (100% Rust puro).
+pub async fn restore_snapshot(root: PathBuf, target: WorkspaceSnapshot) -> Result<usize> {
+    tokio::task::spawn_blocking(move || restore_snapshot_sync(&root, &target))
+        .await
+        .context("Task de restore_snapshot falhou")?
+}
+
+pub fn restore_snapshot_sync(root: &Path, target: &WorkspaceSnapshot) -> Result<usize> {
+    let current = WorkspaceSnapshot::capture_sync(root)?;
+    let mut restored = 0usize;
+
+    for key in current.files.keys() {
+        if !target.files.contains_key(key) {
+            let abs = root.join(Path::new(key));
+            if abs.exists() {
+                std::fs::remove_file(&abs)
+                    .with_context(|| format!("Falha ao remover {} no restore", abs.display()))?;
+                restored += 1;
+            }
+        }
+    }
+
+    for (key, target_content) in &target.files {
+        if current.files.get(key) != Some(target_content) {
+            let abs = root.join(Path::new(key));
+            if let Some(parent) = abs.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&abs, target_content.as_bytes())
+                .with_context(|| format!("Falha ao restaurar {}", abs.display()))?;
+            restored += 1;
+        }
+    }
+
+    Ok(restored)
+}
+
 /// Detecta opcionalmente o binário `git` no sistema (usado apenas para Worktrees).
 pub fn detect_git_binary() -> Option<PathBuf> {
     find_in_system_path(if cfg!(windows) { "git.exe" } else { "git" })
@@ -425,7 +462,27 @@ pub fn open_in_external_editor(editor: &Path, file_path: &Path, line: Option<usi
 pub(crate) fn should_skip_dir_name(name: Option<&str>) -> bool {
     matches!(
         name,
-        Some(".git" | "target" | "node_modules" | "dist" | ".next" | "__pycache__")
+        Some(
+            ".git"
+                | ".hg"
+                | ".svn"
+                | "target"
+                | "node_modules"
+                | "dist"
+                | ".next"
+                | ".nuxt"
+                | ".output"
+                | ".vite"
+                | ".turbo"
+                | ".cache"
+                | ".cargo"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | "build"
+                | "out"
+                | "coverage"
+        )
     )
 }
 
@@ -481,5 +538,28 @@ mod tests {
 
         let (_, after_revert) = compute_changes_sync(root, &baseline).expect("diff after revert");
         assert_eq!(after_revert.files_changed, 0);
+    }
+
+    #[test]
+    fn restore_snapshot_reverts_entire_workspace_checkpoint() {
+        let tmp = TempDir::new().expect("temp");
+        let root = tmp.path();
+        std::fs::write(root.join("keep.txt"), "v1\n").expect("write");
+        std::fs::write(root.join("gone.txt"), "will be deleted\n").expect("write");
+
+        let checkpoint = WorkspaceSnapshot::capture_sync(root).expect("capture");
+
+        std::fs::write(root.join("keep.txt"), "v2\n").expect("modify");
+        std::fs::write(root.join("extra.txt"), "new file\n").expect("create");
+        std::fs::remove_file(root.join("gone.txt")).expect("delete");
+
+        let count = restore_snapshot_sync(root, &checkpoint).expect("restore");
+        assert_eq!(count, 3);
+        assert_eq!(std::fs::read_to_string(root.join("keep.txt")).expect("r"), "v1\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("gone.txt")).expect("r"),
+            "will be deleted\n"
+        );
+        assert!(!root.join("extra.txt").exists());
     }
 }

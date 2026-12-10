@@ -12,6 +12,7 @@ import {
 } from 'lucide-vue-next';
 import { platform } from '../services/tauri';
 import type { AgentActivity } from '../types/ipc';
+import { getApprovalMeta } from '../utils/approval';
 
 const { activity } = defineProps<{
   activity: AgentActivity;
@@ -87,6 +88,8 @@ const statusMeta = computed(() => {
   };
 });
 
+const approvalMeta = computed(() => getApprovalMeta(activity.approval_status));
+
 async function copyCmd(e: MouseEvent) {
   e.stopPropagation();
   await platform.copyClipboard(commandText.value);
@@ -157,6 +160,15 @@ async function copyOutput(e: MouseEvent) {
           </code>
         </div>
       </div>
+
+      <span
+        v-if="approvalMeta"
+        class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
+        :class="approvalMeta.cls"
+      >
+        <component :is="approvalMeta.icon" class="h-2.5 w-2.5" :stroke-width="2" />
+        {{ approvalMeta.label }}
+      </span>
 
       <span
         class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium tabular-nums"

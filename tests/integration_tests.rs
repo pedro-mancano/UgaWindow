@@ -8,7 +8,7 @@ use uuid::Uuid;
 use uga_window::copilot::mock_backend::MockBackend;
 use uga_window::copilot::{AgentEvent, CopilotBackend, PromptRequest};
 use uga_window::core::models::{
-    ChangeKind, EffortLevel, PermissionDecision, PermissionMode, Project, Session,
+    ChangeKind, ContextTier, EffortLevel, PermissionDecision, PermissionMode, Project, Session,
 };
 use uga_window::core::paths::{AppPaths, BinarySource};
 use uga_window::core::state::{load_all, save_root_state, save_session, PersistedAppState};
@@ -111,6 +111,7 @@ async fn integration_mock_backend_fusion_permission_and_runner() {
         attachments: vec![],
         model_id: String::from("auto"),
         effort: EffortLevel::Max,
+        context_tier: ContextTier::Default,
         permission_mode: PermissionMode::Manual,
         agent_mode: String::from("agent"),
         session_allowed_tools: vec![],

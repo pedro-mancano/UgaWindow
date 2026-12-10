@@ -24,7 +24,7 @@ import { ipc, platform } from '../services/tauri';
 import { useAppStore } from '../stores/appStore';
 import { useCustomizationsStore } from '../stores/customizationsStore';
 import { NIL_PROJECT_ID, useSessionStore } from '../stores/sessionStore';
-import type { EffortLevel, IndexedFile } from '../types/ipc';
+import type { ContextTier, EffortLevel, IndexedFile } from '../types/ipc';
 
 interface SlashOption {
   name: string;
@@ -91,6 +91,17 @@ const availableEfforts = computed<EffortLevel[]>(() => {
   return ['Low', 'Medium', 'High', 'Max'];
 });
 
+const availableContexts = computed<ContextTier[]>(() => {
+  const ctxs = selectedModel.value?.supported_contexts;
+  return ctxs && ctxs.length > 0 ? ctxs : ['default'];
+});
+
+const hasContextSelection = computed(() => availableContexts.value.length > 1);
+
+function contextTierLabel(tier: ContextTier): string {
+  return tier === 'long_context' ? 'Longo (1M)' : 'Padrão';
+}
+
 interface AgentModeOption {
   id: string;
   label: string;
@@ -142,9 +153,19 @@ async function selectModel(modelId: string) {
     ? curEffort
     : (target?.default_effort ?? nextEfforts[0] ?? 'Standard');
 
+  const nextContexts: ContextTier[] =
+    target?.supported_contexts && target.supported_contexts.length > 0
+      ? target.supported_contexts
+      : ['default'];
+  const curContext = session.value.selected_context ?? 'default';
+  const nextContext: ContextTier = nextContexts.includes(curContext)
+    ? curContext
+    : (nextContexts[0] ?? 'default');
+
   await sessionStore.updateConfig(session.value.id, {
     selected_model_id: modelId,
     selected_effort: nextEffort,
+    selected_context: nextContext,
   });
 }
 
@@ -153,11 +174,29 @@ async function selectEffort(effort: EffortLevel) {
   await sessionStore.updateConfig(session.value.id, { selected_effort: effort });
 }
 
+async function selectContext(tier: ContextTier) {
+  if (!session.value) return;
+  await sessionStore.updateConfig(session.value.id, { selected_context: tier });
+}
+
 const contextPercent = computed(() => {
   const u = session.value?.usage;
   if (!u || !u.context_used || !u.context_limit || u.context_limit <= 0) return null;
   return Math.min(100, Math.round((u.context_used / u.context_limit) * 100));
 });
+
+async function rewindLastTurn() {
+  if (!session.value) return;
+  const msgs = session.value.messages;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]?.role === 'User') {
+      await sessionStore.restoreToMessage(session.value.id, msgs[i]!.id);
+      appStore.showToast('Conversa e arquivos restaurados para o último checkpoint');
+      return;
+    }
+  }
+  appStore.showToast('Nenhum turno para restaurar', true);
+}
 
 const slashOptions = computed<SlashOption[]>(() => {
   const q = slashQuery.value.toLowerCase();
@@ -193,6 +232,59 @@ const slashOptions = computed<SlashOption[]>(() => {
       },
     },
     {
+      name: '/fork',
+      description: 'Criar Fork (ramificar conversa atual em nova sessão)',
+      badge: 'Copilot',
+      action: async () => {
+        if (session.value) {
+          const forked = await sessionStore.forkSession(session.value.id, null, false);
+          appStore.pushNav({ kind: 'session', sessionId: forked.id });
+          appStore.showToast(`Fork criado: ${forked.title}`);
+        }
+      },
+    },
+    {
+      name: '/rewind',
+      description: 'Desfazer último turno e restaurar arquivos do checkpoint',
+      badge: 'Copilot',
+      action: rewindLastTurn,
+    },
+    {
+      name: '/restore',
+      description: 'Alias de /rewind — restaurar conversa e arquivos',
+      badge: 'Copilot',
+      action: rewindLastTurn,
+    },
+    {
+      name: '/usage',
+      description: 'Consultar cota e uso de tokens da conta Copilot',
+      badge: 'Copilot',
+      action: async () => {
+        void ipc.refreshQuota();
+        if (session.value) {
+          await ipc.sendPrompt(session.value.id, '/usage', []);
+        }
+      },
+    },
+    {
+      name: '/context',
+      description: 'Alternar janela de contexto (Padrão vs Longo 1M)',
+      badge: 'Modelo',
+      action: async () => {
+        if (!session.value) return;
+        const next =
+          (session.value.selected_context ?? 'default') === 'long_context'
+            ? 'default'
+            : 'long_context';
+        if (availableContexts.value.includes(next)) {
+          await selectContext(next);
+          appStore.showToast(`Contexto alterado para ${contextTierLabel(next)}`);
+        } else {
+          modelMenuOpen.value = true;
+        }
+      },
+    },
+    {
       name: '/clear',
       description: 'Recomeçar sessão atual',
       badge: 'Sessão',
@@ -215,9 +307,41 @@ const slashOptions = computed<SlashOption[]>(() => {
       },
     },
     {
+      name: '/review',
+      description: 'Revisão de código das alterações do workspace',
+      badge: 'Copilot',
+      action: () => {
+        sessionStore.draft = '/review ';
+      },
+    },
+    {
+      name: '/security-review',
+      description: 'Auditoria de segurança nas alterações e dependências',
+      badge: 'Copilot',
+      action: () => {
+        sessionStore.draft = '/security-review ';
+      },
+    },
+    {
+      name: '/research',
+      description: 'Pesquisa técnica profunda antes de propor mudanças',
+      badge: 'Copilot',
+      action: () => {
+        sessionStore.draft = '/research ';
+      },
+    },
+    {
+      name: '/fleet',
+      description: 'Paralelizar subtarefas independentes no Copilot',
+      badge: 'Copilot',
+      action: () => {
+        sessionStore.draft = '/fleet ';
+      },
+    },
+    {
       name: '/compact',
       description: 'Solicitar resumo compacto do contexto',
-      badge: 'Prompt',
+      badge: 'Copilot',
       action: () => {
         sessionStore.draft = 'Resuma de forma compacta o estado atual desta tarefa para continuar com menos contexto.';
       },
@@ -704,6 +828,13 @@ function handleKeydown(e: KeyboardEvent) {
             <span class="rounded bg-[var(--bg-active)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
               {{ session.selected_effort }}
             </span>
+            <span
+              v-if="session.selected_context === 'long_context'"
+              class="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]"
+              title="Janela de contexto longa (1M)"
+            >
+              1M
+            </span>
             <ChevronDown class="h-3 w-3 text-[var(--text-muted)]" />
           </button>
 
@@ -740,6 +871,13 @@ function handleKeydown(e: KeyboardEvent) {
                       class="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--accent)]"
                     >
                       {{ m.badge }}
+                    </span>
+                    <span
+                      v-if="m.supported_contexts?.includes('long_context')"
+                      class="rounded bg-[var(--bg-active)] px-1 py-0.5 text-[9px] font-medium text-[var(--text-secondary)]"
+                      title="Suporta janela de contexto longa (1M)"
+                    >
+                      1M
                     </span>
                   </div>
                   <p v-if="m.description" class="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
@@ -778,6 +916,35 @@ function handleKeydown(e: KeyboardEvent) {
                   @click="selectEffort(ef)"
                 >
                   {{ ef }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Context Window Selector (when supported by selected model) -->
+            <div v-if="hasContextSelection" class="mt-2 border-t border-[var(--border-subtle)] pt-2">
+              <div class="mb-1.5 flex items-center justify-between px-1 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                <span>Janela de Contexto</span>
+                <span class="font-mono text-[10px] font-normal normal-case text-[var(--text-secondary)]">
+                  {{ contextTierLabel(session.selected_context ?? 'default') }}
+                </span>
+              </div>
+              <div
+                class="grid gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-1"
+                :style="{ gridTemplateColumns: `repeat(${availableContexts.length}, minmax(0, 1fr))` }"
+              >
+                <button
+                  v-for="ctx in availableContexts"
+                  :key="ctx"
+                  type="button"
+                  class="rounded-md py-1 text-[11px] font-medium transition"
+                  :class="
+                    (session.selected_context ?? 'default') === ctx
+                      ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-sm'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  "
+                  @click="selectContext(ctx)"
+                >
+                  {{ contextTierLabel(ctx) }}
                 </button>
               </div>
             </div>

@@ -22,9 +22,9 @@ use super::{
 };
 use crate::core::diagnostics::{DiagnosticsHub, RpcDirection};
 use crate::core::models::{
-    parse_copilot_quota, ActivityKind, ActivityStatus, AuthState, CatalogState, CopilotQuotaInfo,
-    EffortLevel, ModelSpec, PermissionDecision, PermissionRequest, PlanChecklist, SlashCommandSpec,
-    TurnTelemetry,
+    parse_copilot_quota, ActivityKind, ActivityStatus, ApprovalStatus, AuthState, CatalogState,
+    ContextTier, CopilotQuotaInfo, EffortLevel, ModelSpec, PermissionDecision, PermissionRequest,
+    PlanChecklist, SlashCommandSpec, TurnTelemetry,
 };
 use crate::core::paths::AppPaths;
 
@@ -73,6 +73,7 @@ impl RealCopilotBackend {
         binary: &Path,
         cwd: &Path,
         session_id: Option<Uuid>,
+        context_tier: Option<ContextTier>,
     ) -> Result<AcpProcess, BackendError> {
         let mut cmd = Command::new(binary);
         cmd.current_dir(cwd)
@@ -84,6 +85,9 @@ impl RealCopilotBackend {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if context_tier == Some(ContextTier::LongContext) {
+            cmd.arg("--context").arg("long_context");
+        }
         self.configure_portable_env(&mut cmd);
 
         let mut child = cmd.spawn()?;
@@ -122,7 +126,7 @@ impl CopilotBackend for RealCopilotBackend {
         };
 
         let cwd = self.paths.exe_dir.clone();
-        let proc = match self.spawn_acp_process(&binary, &cwd, None) {
+        let proc = match self.spawn_acp_process(&binary, &cwd, None, None) {
             Ok(p) => p,
             Err(err) => {
                 self.diagnostics
@@ -157,18 +161,62 @@ impl CopilotBackend for RealCopilotBackend {
                 .await;
 
                 if catalog.models.is_empty() {
-                    self.diagnostics.log_warn(
-                        None,
-                        "Catálogo de modelos vazio após session/new (não autenticado)",
-                    );
-                    (
-                        AuthState::Unauthenticated {
-                            reason: String::from(
-                                "Nenhum modelo disponível. Faça login na sua conta GitHub Copilot.",
-                            ),
-                        },
-                        catalog,
-                    )
+                    // Em versões do CLI (ex.: 1.0.105) onde `session/new` omite `model` em `configOptions`,
+                    // verificamos autenticação real executando `/usage` na mesma sessão ACP.
+                    let auth_ok = match res.get("sessionId").and_then(Value::as_str) {
+                        Some(rsid) => {
+                            match tokio::time::timeout(
+                                Duration::from_secs(5),
+                                probe_acp_usage(&proc, rsid),
+                            )
+                            .await
+                            {
+                                Ok(Ok((text, _))) => !looks_like_unauthenticated(&text),
+                                Ok(Err(err_msg)) => {
+                                    self.diagnostics.log_warn(
+                                        None,
+                                        format!("Probe /usage falhou em auth: {err_msg}"),
+                                    );
+                                    false
+                                }
+                                Err(_) => self.has_logged_in_user_in_config().await,
+                            }
+                        }
+                        None => false,
+                    };
+
+                    if auth_ok {
+                        catalog.models = fallback_models_when_acp_omits_list();
+                        if catalog.model_config_id.is_none() {
+                            catalog.model_config_id = Some(String::from("model"));
+                        }
+                        if catalog.fusion_tier_config_id.is_none() {
+                            catalog.fusion_tier_config_id = Some(String::from("fusionTier"));
+                        }
+                        self.diagnostics.log_general(
+                            None,
+                            "Copilot autenticado (catálogo fallback Copilot Fusion via /usage)",
+                        );
+                        (
+                            AuthState::Authenticated {
+                                detail: format!("Copilot Fusion ({})", binary.display()),
+                            },
+                            catalog,
+                        )
+                    } else {
+                        self.diagnostics.log_warn(
+                            None,
+                            "Catálogo de modelos vazio e /usage sem sessão autenticada",
+                        );
+                        (
+                            AuthState::Unauthenticated {
+                                reason: String::from(
+                                    "Nenhum modelo disponível. Faça login na sua conta GitHub Copilot.",
+                                ),
+                            },
+                            catalog,
+                        )
+                    }
                 } else {
                     self.diagnostics.log_general(
                         None,
@@ -214,7 +262,12 @@ impl CopilotBackend for RealCopilotBackend {
             .await
             .map_err(|_| BackendError::BinaryMissing)?;
 
-        let proc = self.spawn_acp_process(&binary, &req.working_dir, Some(req.session_id))?;
+        let proc = self.spawn_acp_process(
+            &binary,
+            &req.working_dir,
+            Some(req.session_id),
+            Some(req.context_tier),
+        )?;
         let sync_tier_fallback = {
             let paths = self.paths.clone();
             let bin = binary.clone();
@@ -349,79 +402,26 @@ impl CopilotBackend for RealCopilotBackend {
         };
 
         let cwd = self.paths.exe_dir.clone();
-        let Ok(proc) = self.spawn_acp_process(&binary, &cwd, None) else {
+        let Ok(proc) = self.spawn_acp_process(&binary, &cwd, None, None) else {
             info.fetched_at = Some(Utc::now());
             return info;
         };
 
         let probe = tokio::time::timeout(Duration::from_secs(8), async {
             if proc.initialize().await.is_err() {
-                return (String::new(), None);
+                return Err(String::from("initialize failed"));
             }
             let Ok(sess) = proc.new_session(&cwd).await else {
-                return (String::new(), None);
+                return Err(String::from("new_session failed"));
             };
             let Some(rsid) = sess.get("sessionId").and_then(Value::as_str) else {
-                return (String::new(), None);
+                return Err(String::from("missing sessionId"));
             };
-
-            let req_id = proc.next_id.fetch_add(1, Ordering::Relaxed);
-            let (tx_res, mut rx_res) = oneshot::channel();
-            {
-                proc.pending.lock().await.insert(req_id.to_string(), tx_res);
-            }
-            if proc
-                .send_json(&json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "method": "session/prompt",
-                    "params": {
-                        "sessionId": rsid,
-                        "prompt": [{ "type": "text", "text": "/usage" }]
-                    }
-                }))
-                .is_err()
-            {
-                return (String::new(), None);
-            }
-
-            let mut text_buf = String::new();
-            let mut prompt_val: Option<Value> = None;
-            let mut server_rx = proc.server_rx.lock().await;
-            let deadline = Instant::now() + Duration::from_secs(6);
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep_until(deadline) => break,
-                    res = &mut rx_res => {
-                        if let Ok(Ok(v)) = res {
-                            prompt_val = Some(v);
-                        }
-                        while let Ok(msg) = server_rx.try_recv() {
-                            if let Some(txt) = extract_chunk_text(&msg) {
-                                text_buf.push_str(&txt);
-                            }
-                        }
-                        break;
-                    }
-                    inc = server_rx.recv() => {
-                        let Some(msg) = inc else { break; };
-                        if let Some(txt) = extract_chunk_text(&msg) {
-                            text_buf.push_str(&txt);
-                        }
-                        if msg.method == "github.com/copilot/sessionEvent" {
-                            let kind = msg.params.get("type").and_then(Value::as_str).unwrap_or("");
-                            if matches!(kind, "assistant.idle" | "session.idle") {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            (text_buf, prompt_val)
+            probe_acp_usage(&proc, rsid).await
         })
         .await;
 
-        if let Ok((text_buf, prompt_val)) = probe {
+        if let Ok(Ok((text_buf, prompt_val))) = probe {
             let parsed = parse_copilot_quota(&text_buf, prompt_val.as_ref());
             let snippet: String = text_buf.chars().take(400).collect();
             self.diagnostics.log_general(
@@ -555,6 +555,12 @@ where
     } else if let Some(effort_cfg) = &catalog.effort_config_id {
         let _ = proc
             .set_config_option(&remote_session_id, effort_cfg, req.effort.as_cli_value())
+            .await;
+    }
+
+    if let Some(ctx_cfg) = &catalog.context_tier_config_id {
+        let _ = proc
+            .set_config_option(&remote_session_id, ctx_cfg, req.context_tier.as_cli_value())
             .await;
     }
 
@@ -1140,6 +1146,10 @@ async fn handle_server_incoming(
             *foreground_idle_at = None;
             if let Some(req_id) = msg.id {
                 let tool_call = msg.params.get("toolCall").cloned().unwrap_or(Value::Null);
+                let tool_call_id = tool_call
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
                 let tool_name = tool_call
                     .get("kind")
                     .or_else(|| tool_call.get("title"))
@@ -1187,6 +1197,13 @@ async fn handle_server_incoming(
                     blocked_patterns,
                 ) {
                     Some(true) => {
+                        if let Some(act_id) = &tool_call_id {
+                            let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                                session_id,
+                                activity_id: act_id.clone(),
+                                approval_status: ApprovalStatus::AutoApproved,
+                            });
+                        }
                         let _ = tx.send(AgentEvent::AutoApproved {
                             session_id,
                             tool_name: tool_name.clone(),
@@ -1194,8 +1211,24 @@ async fn handle_server_incoming(
                         });
                         PermissionDecision::AllowOnce
                     }
-                    Some(false) => PermissionDecision::Reject { instruction: None },
+                    Some(false) => {
+                        if let Some(act_id) = &tool_call_id {
+                            let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                                session_id,
+                                activity_id: act_id.clone(),
+                                approval_status: ApprovalStatus::Rejected,
+                            });
+                        }
+                        PermissionDecision::Reject { instruction: None }
+                    }
                     None => {
+                        if let Some(act_id) = &tool_call_id {
+                            let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                                session_id,
+                                activity_id: act_id.clone(),
+                                approval_status: ApprovalStatus::Pending,
+                            });
+                        }
                         proc.diagnostics.log_state(
                             Some(session_id),
                             format!("Working -> WaitingPermission ({title})"),
@@ -1239,6 +1272,21 @@ async fn handle_server_incoming(
 
                 if matches!(decision, PermissionDecision::AllowSession) {
                     allowed_tools.push(tool_name);
+                }
+
+                if let Some(act_id) = &tool_call_id {
+                    let final_approval = match decision {
+                        PermissionDecision::AllowOnce => Some(ApprovalStatus::ApprovedOnce),
+                        PermissionDecision::AllowSession => Some(ApprovalStatus::ApprovedSession),
+                        PermissionDecision::Reject { .. } => Some(ApprovalStatus::Rejected),
+                    };
+                    if let Some(approval_status) = final_approval {
+                        let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                            session_id,
+                            activity_id: act_id.clone(),
+                            approval_status,
+                        });
+                    }
                 }
 
                 let outcome = match decision {
@@ -1414,6 +1462,7 @@ fn apply_config_options(options: &[Value], catalog: &mut CatalogState) {
 
     let mut fusion_efforts = Vec::new();
     let mut model_efforts = Vec::new();
+    let mut context_tiers = Vec::new();
 
     for opt in &parsed {
         let id_low = opt.id.to_ascii_lowercase();
@@ -1434,6 +1483,17 @@ fn apply_config_options(options: &[Value], catalog: &mut CatalogState) {
                 .options
                 .iter()
                 .filter_map(|c| EffortLevel::from_wire(&c.value))
+                .collect();
+        } else if id_low == "contexttier"
+            || id_low == "context_tier"
+            || id_low == "context"
+            || cat_low.contains("context")
+        {
+            catalog.context_tier_config_id = Some(opt.id.clone());
+            context_tiers = opt
+                .options
+                .iter()
+                .filter_map(|c| ContextTier::from_wire(&c.value))
                 .collect();
         }
     }
@@ -1459,6 +1519,13 @@ fn apply_config_options(options: &[Value], catalog: &mut CatalogState) {
                     } else {
                         model_efforts.clone()
                     };
+                    let supported_contexts = if !context_tiers.is_empty() {
+                        context_tiers.clone()
+                    } else if is_fusion || model_supports_long_context(&choice.value) {
+                        vec![ContextTier::Default, ContextTier::LongContext]
+                    } else {
+                        vec![ContextTier::Default]
+                    };
                     ModelSpec {
                         id: choice.value.clone(),
                         name: if is_fusion && choice.name.eq_ignore_ascii_case("auto") {
@@ -1476,6 +1543,7 @@ fn apply_config_options(options: &[Value], catalog: &mut CatalogState) {
                         } else {
                             model_efforts.first().copied()
                         },
+                        supported_contexts,
                         badge: if is_fusion {
                             Some(String::from("Fusion"))
                         } else {
@@ -1485,6 +1553,109 @@ fn apply_config_options(options: &[Value], catalog: &mut CatalogState) {
                 })
                 .collect();
         }
+    }
+}
+
+fn model_supports_long_context(model_id: &str) -> bool {
+    let low = model_id.to_ascii_lowercase();
+    low.contains("claude")
+        || low.contains("gpt-5")
+        || low.contains("gpt-6")
+        || low.contains("gpt-4.1")
+        || low.contains("gemini")
+}
+
+fn fallback_models_when_acp_omits_list() -> Vec<ModelSpec> {
+    vec![ModelSpec {
+        id: String::from("auto"),
+        name: String::from("Copilot Fusion"),
+        description: String::from(
+            "Seleção automática inteligente pelo GitHub Copilot CLI (compatível com Standard / High / Max e Long Context).",
+        ),
+        is_fusion: true,
+        supported_efforts: vec![EffortLevel::Standard, EffortLevel::High, EffortLevel::Max],
+        default_effort: Some(EffortLevel::Standard),
+        supported_contexts: vec![ContextTier::Default, ContextTier::LongContext],
+        badge: Some(String::from("Fusion")),
+    }]
+}
+
+fn looks_like_unauthenticated(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("not authenticated")
+        || low.contains("not logged in")
+        || low.contains("login required")
+        || low.contains("run `copilot login`")
+        || low.contains("run copilot login")
+        || low.contains("unauthorized")
+}
+
+async fn probe_acp_usage(proc: &AcpProcess, rsid: &str) -> Result<(String, Option<Value>), String> {
+    let req_id = proc.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx_res, mut rx_res) = oneshot::channel();
+    {
+        proc.pending.lock().await.insert(req_id.to_string(), tx_res);
+    }
+    proc.send_json(&json!({
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": "session/prompt",
+        "params": {
+            "sessionId": rsid,
+            "prompt": [{ "type": "text", "text": "/usage" }]
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+
+    let mut text_buf = String::new();
+    let mut prompt_val: Option<Value> = None;
+    let mut server_rx = proc.server_rx.lock().await;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => break,
+            res = &mut rx_res => {
+                match res {
+                    Ok(Ok(v)) => prompt_val = Some(v),
+                    Ok(Err(err_msg)) => return Err(err_msg),
+                    Err(_) => {}
+                }
+                while let Ok(msg) = server_rx.try_recv() {
+                    if let Some(txt) = extract_chunk_text(&msg) {
+                        text_buf.push_str(&txt);
+                    }
+                }
+                break;
+            }
+            inc = server_rx.recv() => {
+                let Some(msg) = inc else { break; };
+                if let Some(txt) = extract_chunk_text(&msg) {
+                    text_buf.push_str(&txt);
+                }
+                if msg.method == "github.com/copilot/sessionEvent" {
+                    let kind = msg.params.get("type").and_then(Value::as_str).unwrap_or("");
+                    if matches!(kind, "assistant.idle" | "session.idle") {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok((text_buf, prompt_val))
+}
+
+impl RealCopilotBackend {
+    async fn has_logged_in_user_in_config(&self) -> bool {
+        let cfg_path = self.paths.copilot_home_dir.join("config.json");
+        let Ok(raw) = tokio::fs::read_to_string(&cfg_path).await else {
+            return false;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            return false;
+        };
+        val.get("logged_in_users")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
     }
 }
 
@@ -2486,6 +2657,7 @@ mod tests {
             attachments: vec![],
             model_id: String::from("auto"),
             effort: EffortLevel::Standard,
+            context_tier: ContextTier::Default,
             permission_mode: PermissionMode::Autopilot,
             agent_mode: String::from("agent"),
             session_allowed_tools: vec![],
@@ -2589,6 +2761,7 @@ mod tests {
             attachments: vec![],
             model_id: String::from("auto"),
             effort: EffortLevel::Standard,
+            context_tier: ContextTier::Default,
             permission_mode: PermissionMode::Autopilot,
             agent_mode: String::from("agent"),
             session_allowed_tools: vec![],
@@ -2649,6 +2822,38 @@ mod tests {
         let empty_prompt_res = json!({ "stopReason": "end_turn" });
         assert!(
             extract_telemetry_from_value(&empty_prompt_res, &diag, sid, "session/prompt").is_none()
+        );
+    }
+
+    #[test]
+    fn parses_context_tier_from_acp_config_options() {
+        let session_result = json!({
+            "sessionId": "s-ctx",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "options": [
+                        { "value": "auto", "name": "auto" },
+                        { "value": "gpt-6.1-sol", "name": "GPT-6.1 Sol" }
+                    ]
+                },
+                {
+                    "id": "contextTier",
+                    "category": "contextTier",
+                    "options": [
+                        { "value": "default", "name": "Padrão" },
+                        { "value": "long_context", "name": "Longo (1M)" }
+                    ]
+                }
+            ]
+        });
+        let cat = parse_catalog_from_session_result(&session_result);
+        assert_eq!(cat.context_tier_config_id.as_deref(), Some("contextTier"));
+        assert_eq!(cat.models.len(), 2);
+        assert_eq!(
+            cat.models[0].supported_contexts,
+            vec![ContextTier::Default, ContextTier::LongContext]
         );
     }
 }

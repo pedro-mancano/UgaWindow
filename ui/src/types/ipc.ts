@@ -1,6 +1,7 @@
 export type ThemeMode = 'Dark' | 'Light';
 export type PermissionMode = 'Manual' | 'Autopilot';
 export type EffortLevel = 'Standard' | 'High' | 'Max' | 'Low' | 'Medium';
+export type ContextTier = 'default' | 'long_context';
 export type MessageRole = 'User' | 'Assistant' | 'System';
 export type ActivityKind =
   | 'Thinking'
@@ -48,6 +49,7 @@ export interface ModelSpec {
   is_fusion: boolean;
   supported_efforts: EffortLevel[];
   default_effort: EffortLevel | null;
+  supported_contexts?: ContextTier[];
   badge: string | null;
 }
 
@@ -62,6 +64,7 @@ export interface CatalogState {
   model_config_id: string | null;
   effort_config_id: string | null;
   fusion_tier_config_id: string | null;
+  context_tier_config_id?: string | null;
   available_commands: SlashCommandSpec[];
 }
 
@@ -72,12 +75,20 @@ export interface FileAttachment {
   inline_content: string | null;
 }
 
+export type ApprovalStatus =
+  | 'pending'
+  | 'approved_once'
+  | 'approved_session'
+  | 'auto_approved'
+  | 'rejected';
+
 export interface AgentActivity {
   id: string;
   kind: ActivityKind;
   title: string;
   detail: string;
   status: ActivityStatus;
+  approval_status?: ApprovalStatus | null;
   file_path: string | null;
   additions: number;
   deletions: number;
@@ -128,6 +139,12 @@ export interface ChatMessage {
   activities: AgentActivity[];
   blocks: AssistantBlock[];
   telemetry: TurnTelemetry | null;
+  checkpoint_id?: string | null;
+}
+
+export interface RestoreSessionResult {
+  session: Session;
+  restored_prompt: string | null;
 }
 
 export interface PlanStep {
@@ -179,6 +196,7 @@ export interface Session {
   agent_mode: string;
   selected_model_id: string;
   selected_effort: EffortLevel;
+  selected_context?: ContextTier;
   created_at: string;
   updated_at: string;
   messages: ChatMessage[];
@@ -244,6 +262,7 @@ export interface AppSettings {
   custom_copilot_path: string | null;
   last_model_id: string;
   last_effort: EffortLevel;
+  last_context?: ContextTier;
   theme_mode: ThemeMode;
   ui_scale: number;
   timeline_max_width: number;
@@ -414,6 +433,12 @@ export type SessionStreamEvent =
       deletions: number;
       output_preview: string;
     }
+  | {
+      kind: 'activity_approval_updated';
+      session_id: string;
+      activity_id: string;
+      approval_status: ApprovalStatus;
+    }
   | { kind: 'permission_requested'; session_id: string; request: PermissionRequest }
   | { kind: 'plan_updated'; session_id: string; plan: PlanChecklist }
   | { kind: 'telemetry_updated'; session_id: string; telemetry: TurnTelemetry }
@@ -465,5 +490,6 @@ export interface SessionConfigPatch {
   agent_mode?: string;
   selected_model_id?: string;
   selected_effort?: EffortLevel;
+  selected_context?: ContextTier;
   permission_mode?: PermissionMode;
 }

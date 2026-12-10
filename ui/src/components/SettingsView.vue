@@ -45,7 +45,7 @@ const sections: { id: SettingsSection; label: string; desc: string; icon: typeof
   { id: 'copilot', label: 'Copilot & Runtime', desc: 'Autenticação, conta e sidecar', icon: Sparkles },
   { id: 'appearance', label: 'Aparência', desc: 'Tema, escala e largura', icon: Palette },
   { id: 'composer', label: 'Composer & Segurança', desc: 'Envio, modo padrão e bloqueios', icon: Shield },
-  { id: 'portable', label: 'Ambiente Portátil', desc: 'Editor externo e pastas ./data/', icon: Monitor },
+  { id: 'portable', label: 'Ambiente & Dados', desc: 'Editor externo e pastas AppData', icon: Monitor },
 ];
 
 const authSummary = computed(() => {
@@ -136,7 +136,7 @@ function removePattern(idx: number) {
             Configurações
           </h2>
           <p class="text-[11.5px] text-[var(--text-tertiary)]">
-            Armazenamento 100% portátil em <code class="font-mono">./data/settings.json</code>
+            Dados e configurações persistentes em <code class="font-mono">%APPDATA%\UgaWindow\</code>
           </p>
         </div>
       </div>
@@ -557,20 +557,20 @@ function removePattern(idx: number) {
               <div class="p-5 space-y-3">
                 <div>
                   <div class="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                    Diretórios Portáteis
+                    Diretórios Persistentes &amp; Binários
                   </div>
                   <p class="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-                    Todos os dados ficam autocontidos ao lado do executável (clique para abrir no Explorer).
+                    Histórico, sessões e configurações ficam em <code class="font-mono">%APPDATA%\UgaWindow\</code> para sobreviver a atualizações (clique para abrir no Explorer).
                   </p>
                 </div>
 
                 <div class="grid gap-2.5 sm:grid-cols-2">
                   <button
                     v-for="item in [
-                      { label: 'Dados (./data/)', path: appStore.portablePaths.data_dir },
-                      { label: 'Logs (./data/logs/)', path: appStore.portablePaths.logs_dir },
+                      { label: 'Dados (%APPDATA%)', path: appStore.portablePaths.data_dir },
+                      { label: 'Logs (AppData/logs)', path: appStore.portablePaths.logs_dir },
                       { label: 'Binários (./bin/)', path: appStore.portablePaths.bin_dir },
-                      { label: 'WebView2 (./data/webview2/)', path: appStore.portablePaths.webview2_dir },
+                      { label: 'WebView2 (AppData/webview2)', path: appStore.portablePaths.webview2_dir },
                     ]"
                     :key="item.label"
                     type="button"

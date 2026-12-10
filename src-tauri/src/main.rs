@@ -154,6 +154,8 @@ fn main() -> Result<()> {
             ipc::remove_project,
             ipc::create_session,
             ipc::create_chat_session,
+            ipc::fork_session,
+            ipc::restore_to_message,
             ipc::select_session,
             ipc::rename_session,
             ipc::archive_session,

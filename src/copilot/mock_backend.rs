@@ -13,9 +13,9 @@ use super::{
     LoginEvent, LoginMode, PromptRequest,
 };
 use crate::core::models::{
-    ActivityKind, ActivityStatus, AuthState, CatalogState, CopilotQuotaInfo, EffortLevel,
-    ModelSpec, PermissionDecision, PermissionRequest, PlanChecklist, PlanStep, PlanStepStatus,
-    SlashCommandSpec, TurnTelemetry,
+    ActivityKind, ActivityStatus, ApprovalStatus, AuthState, CatalogState, ContextTier,
+    CopilotQuotaInfo, EffortLevel, ModelSpec, PermissionDecision, PermissionRequest, PlanChecklist,
+    PlanStep, PlanStepStatus, SlashCommandSpec, TurnTelemetry,
 };
 
 /// Backend determinístico (`--mock`) para testes automatizados e validação da UI sem login.
@@ -39,6 +39,7 @@ impl MockBackend {
                         EffortLevel::Max,
                     ],
                     default_effort: Some(EffortLevel::Standard),
+                    supported_contexts: vec![ContextTier::Default, ContextTier::LongContext],
                     badge: Some(String::from("Fusion")),
                 },
                 ModelSpec {
@@ -48,6 +49,7 @@ impl MockBackend {
                     is_fusion: false,
                     supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
                     default_effort: Some(EffortLevel::Medium),
+                    supported_contexts: vec![ContextTier::Default],
                     badge: Some(String::from("Copilot")),
                 },
                 ModelSpec {
@@ -61,6 +63,7 @@ impl MockBackend {
                         EffortLevel::Max,
                     ],
                     default_effort: Some(EffortLevel::High),
+                    supported_contexts: vec![ContextTier::Default, ContextTier::LongContext],
                     badge: Some(String::from("Pro")),
                 },
                 ModelSpec {
@@ -70,6 +73,7 @@ impl MockBackend {
                     is_fusion: false,
                     supported_efforts: vec![],
                     default_effort: None,
+                    supported_contexts: vec![ContextTier::Default],
                     badge: None,
                 },
                 ModelSpec {
@@ -79,12 +83,14 @@ impl MockBackend {
                     is_fusion: false,
                     supported_efforts: vec![EffortLevel::Medium, EffortLevel::High],
                     default_effort: Some(EffortLevel::Medium),
+                    supported_contexts: vec![ContextTier::Default, ContextTier::LongContext],
                     badge: Some(String::from("Copilot")),
                 },
             ],
             model_config_id: Some(String::from("model")),
             effort_config_id: Some(String::from("reasoning_effort")),
             fusion_tier_config_id: Some(String::from("fusionTier")),
+            context_tier_config_id: Some(String::from("contextTier")),
             available_commands: vec![
                 SlashCommandSpec {
                     name: String::from("plan"),
@@ -292,6 +298,11 @@ impl CopilotBackend for MockBackend {
 
         let approved = match auto {
             Some(true) => {
+                let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                    session_id,
+                    activity_id: cmd_activity_id.clone(),
+                    approval_status: ApprovalStatus::AutoApproved,
+                });
                 let _ = tx.send(AgentEvent::AutoApproved {
                     session_id,
                     tool_name: tool_name.to_string(),
@@ -299,8 +310,20 @@ impl CopilotBackend for MockBackend {
                 });
                 true
             }
-            Some(false) => false,
+            Some(false) => {
+                let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                    session_id,
+                    activity_id: cmd_activity_id.clone(),
+                    approval_status: ApprovalStatus::Rejected,
+                });
+                false
+            }
             None => {
+                let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                    session_id,
+                    activity_id: cmd_activity_id.clone(),
+                    approval_status: ApprovalStatus::Pending,
+                });
                 let _ = tx.send(AgentEvent::StatusSummary {
                     session_id,
                     summary: String::from("Aguardando aprovação"),
@@ -346,8 +369,28 @@ impl CopilotBackend for MockBackend {
                 };
 
                 match decision {
-                    PermissionDecision::AllowOnce | PermissionDecision::AllowSession => true,
+                    PermissionDecision::AllowOnce => {
+                        let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                            session_id,
+                            activity_id: cmd_activity_id.clone(),
+                            approval_status: ApprovalStatus::ApprovedOnce,
+                        });
+                        true
+                    }
+                    PermissionDecision::AllowSession => {
+                        let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                            session_id,
+                            activity_id: cmd_activity_id.clone(),
+                            approval_status: ApprovalStatus::ApprovedSession,
+                        });
+                        true
+                    }
                     PermissionDecision::Reject { instruction } => {
+                        let _ = tx.send(AgentEvent::ActivityApprovalUpdated {
+                            session_id,
+                            activity_id: cmd_activity_id.clone(),
+                            approval_status: ApprovalStatus::Rejected,
+                        });
                         let note = instruction.unwrap_or_else(|| String::from("Negado pelo usuário"));
                         let _ = tx.send(AgentEvent::ActivityUpdated {
                             session_id,
@@ -608,6 +651,7 @@ mod tests {
             attachments: vec![],
             model_id: String::from("auto"),
             effort: EffortLevel::High,
+            context_tier: ContextTier::Default,
             permission_mode: PermissionMode::Manual,
             agent_mode: String::from("agent"),
             session_allowed_tools: vec![],
@@ -653,6 +697,7 @@ mod tests {
             attachments: vec![],
             model_id: String::from("auto"),
             effort: EffortLevel::Standard,
+            context_tier: ContextTier::Default,
             permission_mode: PermissionMode::Autopilot,
             agent_mode: String::from("agent"),
             session_allowed_tools: vec![],
@@ -696,6 +741,7 @@ mod tests {
             attachments: vec![],
             model_id: String::from("auto"),
             effort: EffortLevel::High,
+            context_tier: ContextTier::Default,
             permission_mode: PermissionMode::Autopilot,
             agent_mode: String::from("agent"),
             session_allowed_tools: vec![],
@@ -738,6 +784,7 @@ mod tests {
             attachments: vec![],
             model_id: String::from("auto"),
             effort: EffortLevel::Standard,
+            context_tier: ContextTier::Default,
             permission_mode: PermissionMode::Autopilot,
             agent_mode: String::from("agent"),
             session_allowed_tools: vec![],

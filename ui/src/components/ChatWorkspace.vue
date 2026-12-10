@@ -5,6 +5,7 @@ import {
   ArrowDown,
   Copy,
   FolderOpen,
+  GitFork,
   Loader2,
   MessageSquarePlus,
   Paperclip,
@@ -13,6 +14,7 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Undo2,
 } from 'lucide-vue-next';
 import { ipc, platform } from '../services/tauri';
 import { useAppStore } from '../stores/appStore';
@@ -36,6 +38,13 @@ const session = computed(() => sessionStore.activeSession);
 const isBusy = computed(() =>
   session.value ? sessionStore.isSessionBusy(session.value) : false,
 );
+const lastUserMessage = computed(() => {
+  const msgs = session.value?.messages ?? [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]?.role === 'User') return msgs[i];
+  }
+  return null;
+});
 
 const statusSummary = computed(() => {
   const st = session.value?.status;
@@ -133,6 +142,48 @@ async function restartCurrent() {
   }
 }
 
+const armedRestoreId = ref<string | null>(null);
+let armedRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+
+function armOrRestore(targetId: string) {
+  if (!session.value || isBusy.value) return;
+  if (armedRestoreId.value !== targetId) {
+    armedRestoreId.value = targetId;
+    if (armedRestoreTimer) clearTimeout(armedRestoreTimer);
+    armedRestoreTimer = setTimeout(() => {
+      armedRestoreId.value = null;
+    }, 3200);
+    return;
+  }
+  armedRestoreId.value = null;
+  if (armedRestoreTimer) {
+    clearTimeout(armedRestoreTimer);
+    armedRestoreTimer = null;
+  }
+  void executeRestore(targetId);
+}
+
+async function executeRestore(messageId: string) {
+  if (!session.value) return;
+  try {
+    await sessionStore.restoreToMessage(session.value.id, messageId);
+    appStore.showToast('Conversa e arquivos restaurados para o checkpoint');
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
+}
+
+async function forkCurrent(upToMessageId: string | null = null) {
+  if (!session.value) return;
+  try {
+    const forked = await sessionStore.forkSession(session.value.id, upToMessageId, false);
+    appStore.pushNav({ kind: 'session', sessionId: forked.id });
+    appStore.showToast(`Fork criado: ${forked.title}`);
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
+}
+
 async function cancelTurn() {
   if (!session.value) return;
   try {
@@ -204,15 +255,43 @@ async function submitEditMessage(msgId: string) {
         </span>
       </div>
 
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        title="Recomeçar sessão mantendo o workspace"
-        @click="restartCurrent"
-      >
-        <RotateCcw class="h-3.5 w-3.5" />
-        Recomeçar
-      </button>
+      <div class="flex shrink-0 items-center gap-1">
+        <button
+          v-if="lastUserMessage && !isBusy"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] transition"
+          :class="
+            armedRestoreId === lastUserMessage.id
+              ? 'bg-[var(--status-amber-soft)] text-[var(--status-amber)] font-medium'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+          "
+          title="Restaura conversa e arquivos para antes do último turno (clique novamente para confirmar)"
+          @click="armOrRestore(lastUserMessage.id)"
+        >
+          <Undo2 class="h-3.5 w-3.5" />
+          {{ armedRestoreId === lastUserMessage.id ? 'Confirmar restore?' : 'Desfazer turno' }}
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          title="Criar Fork (duplicar sessão a partir deste ponto)"
+          @click="forkCurrent(null)"
+        >
+          <GitFork class="h-3.5 w-3.5" />
+          Fork
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          title="Recomeçar sessão mantendo o workspace"
+          @click="restartCurrent"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+          Recomeçar
+        </button>
+      </div>
     </div>
 
     <!-- Empty state (no session or empty messages) -->
@@ -356,16 +435,43 @@ async function submitEditMessage(msgId: string) {
                 </div>
               </div>
 
-              <button
+              <div
                 v-if="editingMsgId !== msg.id && !isBusy"
-                type="button"
-                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
-                title="Editar mensagem e reenviar"
-                @click="startEditMessage(msg.id, msg.content)"
+                class="flex items-center gap-1 opacity-0 transition group-hover:opacity-100"
               >
-                <Pencil class="h-3 w-3" />
-                Editar
-              </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  title="Editar mensagem e reenviar"
+                  @click="startEditMessage(msg.id, msg.content)"
+                >
+                  <Pencil class="h-3 w-3" />
+                  Editar
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  title="Criar Fork da sessão mantendo histórico até este turno"
+                  @click="forkCurrent(msg.id)"
+                >
+                  <GitFork class="h-3 w-3" />
+                  Fork daqui
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition"
+                  :class="
+                    armedRestoreId === msg.id
+                      ? 'bg-[var(--status-amber-soft)] text-[var(--status-amber)] font-medium'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  "
+                  title="Restaurar conversa e arquivos para antes deste turno"
+                  @click="armOrRestore(msg.id)"
+                >
+                  <Undo2 class="h-3 w-3" />
+                  {{ armedRestoreId === msg.id ? 'Confirmar?' : 'Restaurar' }}
+                </button>
+              </div>
             </div>
 
             <!-- System notice -->

@@ -10,9 +10,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::core::models::{
-    ActivityKind, ActivityStatus, AuthState, CatalogState, CopilotQuotaInfo, EffortLevel,
-    FileAttachment, PermissionDecision, PermissionMode, PermissionRequest, PlanChecklist,
-    TurnTelemetry,
+    ActivityKind, ActivityStatus, ApprovalStatus, AuthState, CatalogState, ContextTier,
+    CopilotQuotaInfo, EffortLevel, FileAttachment, PermissionDecision, PermissionMode,
+    PermissionRequest, PlanChecklist, TurnTelemetry,
 };
 
 /// Erros tipados do backend Copilot.
@@ -88,6 +88,11 @@ pub enum AgentEvent {
         deletions: usize,
         output_preview: String,
     },
+    ActivityApprovalUpdated {
+        session_id: Uuid,
+        activity_id: String,
+        approval_status: ApprovalStatus,
+    },
     PermissionRequested {
         session_id: Uuid,
         request: PermissionRequest,
@@ -131,6 +136,7 @@ pub struct PromptRequest {
     pub attachments: Vec<FileAttachment>,
     pub model_id: String,
     pub effort: EffortLevel,
+    pub context_tier: ContextTier,
     pub permission_mode: PermissionMode,
     pub agent_mode: String,
     pub session_allowed_tools: Vec<String>,

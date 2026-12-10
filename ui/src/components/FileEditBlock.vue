@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-vue-next';
 import type { AgentActivity } from '../types/ipc';
+import { getApprovalMeta } from '../utils/approval';
 
 interface DiffSection {
   path: string;
@@ -100,6 +101,8 @@ const hasExpandableBody = computed(
   () => diffSections.value.length > 0 || fallbackPaths.value.length > 1,
 );
 
+const approvalMeta = computed(() => getApprovalMeta(activity.approval_status));
+
 function openPath(path: string, e: MouseEvent) {
   e.stopPropagation();
   emit('openFile', path);
@@ -154,6 +157,15 @@ function openPath(path: string, e: MouseEvent) {
         <span v-if="activity.deletions > 0" class="ml-1 text-[var(--status-red)]">
           -{{ activity.deletions }}
         </span>
+      </span>
+
+      <span
+        v-if="approvalMeta"
+        class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium"
+        :class="approvalMeta.cls"
+      >
+        <component :is="approvalMeta.icon" class="h-2.5 w-2.5" :stroke-width="2" />
+        {{ approvalMeta.label }}
       </span>
 
       <span
