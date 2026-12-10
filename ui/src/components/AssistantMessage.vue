@@ -59,7 +59,7 @@ const modelDisplay = computed(() => {
 const creditsDisplay = computed(() => {
   const c = props.message.telemetry?.credits;
   if (c === null || c === undefined) return '—';
-  return `${c} cr`;
+  return `${c.toFixed(2)} cr`;
 });
 
 const durationDisplay = computed(() => {
@@ -71,11 +71,15 @@ const durationDisplay = computed(() => {
 async function copyAllText() {
   const text = props.message.content.trim();
   if (!text) return;
-  await platform.copyClipboard(text);
-  copiedAll.value = true;
-  setTimeout(() => {
-    copiedAll.value = false;
-  }, 1500);
+  try {
+    await platform.copyClipboard(text);
+    copiedAll.value = true;
+    setTimeout(() => {
+      copiedAll.value = false;
+    }, 1500);
+  } catch {
+    // ignore clipboard errors
+  }
 }
 
 async function handleProseClick(event: MouseEvent) {

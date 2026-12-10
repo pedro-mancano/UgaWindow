@@ -91,6 +91,7 @@ impl MockBackend {
             effort_config_id: Some(String::from("reasoning_effort")),
             fusion_tier_config_id: Some(String::from("fusionTier")),
             context_tier_config_id: Some(String::from("contextTier")),
+            agent_config_id: Some(String::from("agent")),
             available_commands: vec![
                 SlashCommandSpec {
                     name: String::from("plan"),

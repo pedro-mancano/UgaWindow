@@ -507,8 +507,9 @@ pub fn create_skill_template(project_root: &Path, slug: &str, description: &str)
     let dir = project_root.join(".agents").join("skills").join(&clean);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("SKILL.md");
+    let quoted_desc = serde_json::to_string(description.trim())?;
     let body = format!(
-        "---\nname: {clean}\ndescription: {description}\n---\n\n# {clean}\n\nDescreva aqui as instruções da skill.\n"
+        "---\nname: {clean}\ndescription: {quoted_desc}\n---\n\n# {clean}\n\nDescreva aqui as instruções da skill.\n"
     );
     std::fs::write(&path, body)?;
     Ok(path)
@@ -539,8 +540,9 @@ pub fn create_agent_template(project_root: &Path, slug: &str, description: &str)
     let dir = project_root.join(".github").join("agents");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{clean}.agent.md"));
+    let quoted_desc = serde_json::to_string(description.trim())?;
     let body = format!(
-        "---\nname: {clean}\ndescription: {description}\n---\n\nVocê é um agente especializado em {clean}.\n"
+        "---\nname: {clean}\ndescription: {quoted_desc}\n---\n\nVocê é um agente especializado em {clean}.\n"
     );
     std::fs::write(&path, body)?;
     Ok(path)

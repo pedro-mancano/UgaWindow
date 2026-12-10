@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   AlertCircle,
   ArrowDown,
+  Check,
   Copy,
   FolderOpen,
   GitFork,
@@ -30,9 +31,13 @@ const appStore = useAppStore();
 const sessionStore = useSessionStore();
 
 const scrollContainerRef = ref<HTMLElement | null>(null);
+const timelineContentRef = ref<HTMLElement | null>(null);
 const isNearBottom = ref(true);
+const copiedError = ref(false);
 const nowMs = ref(Date.now());
 let timerHandle: ReturnType<typeof setInterval> | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let programmaticScrollUntil = 0;
 
 const session = computed(() => sessionStore.activeSession);
 const isBusy = computed(() =>
@@ -79,37 +84,117 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (timerHandle) clearInterval(timerHandle);
+  if (resizeObserver) {
+    resizeObserver.disconnect();
+    resizeObserver = null;
+  }
 });
+
+function cancelProgrammaticScroll() {
+  programmaticScrollUntil = 0;
+}
 
 function handleScroll() {
   const el = scrollContainerRef.value;
   if (!el) return;
   const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-  isNearBottom.value = dist < 80;
+  if (Date.now() < programmaticScrollUntil) {
+    if (dist <= 96) {
+      isNearBottom.value = true;
+      programmaticScrollUntil = 0;
+    }
+    return;
+  }
+  isNearBottom.value = dist <= 96;
 }
 
 function scrollToBottom(smooth = true) {
   const el = scrollContainerRef.value;
   if (!el) return;
-  el.scrollTo({
-    top: el.scrollHeight,
-    behavior: smooth ? 'smooth' : 'auto',
-  });
+  isNearBottom.value = true;
+  if (smooth) {
+    programmaticScrollUntil = Date.now() + 600;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: 'smooth',
+    });
+  } else {
+    programmaticScrollUntil = 0;
+    el.scrollTop = el.scrollHeight;
+  }
 }
 
 watch(
-  () => [
-    session.value?.id,
-    session.value?.messages.length,
-    session.value?.messages[session.value.messages.length - 1]?.content.length,
-    session.value?.messages[session.value.messages.length - 1]?.activities.length,
-  ],
+  timelineContentRef,
+  (el) => {
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
+    }
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    resizeObserver = new ResizeObserver(() => {
+      if (isNearBottom.value) {
+        scrollToBottom(false);
+      }
+    });
+    resizeObserver.observe(el);
+  },
+  { immediate: true },
+);
+
+watch(
+  () => session.value?.id,
+  () => {
+    isNearBottom.value = true;
+    void nextTick(() => scrollToBottom(false));
+  },
+);
+
+watch(
+  () => {
+    const msgs = session.value?.messages;
+    const last = msgs?.[msgs.length - 1];
+    const lastBlock = last?.blocks?.[last.blocks.length - 1];
+    let blockTailWeight = 0;
+    if (lastBlock) {
+      if ('Text' in lastBlock) {
+        blockTailWeight = lastBlock.Text.length;
+      } else if ('Activities' in lastBlock) {
+        const lastAct = lastBlock.Activities[lastBlock.Activities.length - 1];
+        blockTailWeight =
+          lastBlock.Activities.length * 1000 +
+          (lastAct ? lastAct.output_preview.length + lastAct.title.length : 0);
+      }
+    }
+    return [
+      msgs?.length ?? 0,
+      last?.content.length ?? 0,
+      last?.blocks.length ?? 0,
+      blockTailWeight,
+      session.value?.plan.steps.length ?? 0,
+      sessionStore.activePermission?.id ?? '',
+      isBusy.value,
+    ];
+  },
   () => {
     if (isNearBottom.value) {
       void nextTick(() => scrollToBottom(false));
     }
   },
 );
+
+async function copySessionError(text: string) {
+  try {
+    await platform.copyClipboard(text);
+    copiedError.value = true;
+    appStore.showToast('Erro copiado para a área de transferência');
+    setTimeout(() => {
+      copiedError.value = false;
+    }, 1500);
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
+}
 
 async function openFolder() {
   try {
@@ -373,15 +458,19 @@ async function submitEditMessage(msgId: string) {
 
     <!-- Active timeline -->
     <template v-else>
-      <div
-        ref="scrollContainerRef"
-        class="relative min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-5"
-        @scroll="handleScroll"
-      >
+      <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div
-          class="mx-auto min-w-0 w-full space-y-5"
-          style="max-width: var(--timeline-max-w)"
+          ref="scrollContainerRef"
+          class="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 py-5"
+          @scroll="handleScroll"
+          @wheel.passive="cancelProgrammaticScroll"
+          @touchstart.passive="cancelProgrammaticScroll"
         >
+          <div
+            ref="timelineContentRef"
+            class="mx-auto min-w-0 w-full space-y-5"
+            style="max-width: var(--timeline-max-w)"
+          >
           <template v-for="msg in session.messages" :key="msg.id">
             <!-- User message -->
             <div v-if="msg.role === 'User'" class="group flex min-w-0 flex-col items-end gap-1">
@@ -544,10 +633,11 @@ async function submitEditMessage(msgId: string) {
               <button
                 type="button"
                 class="inline-flex items-center gap-1 rounded border border-[var(--danger)]/40 bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                @click="platform.copyClipboard(sessionError)"
+                @click="copySessionError(sessionError)"
               >
-                <Copy class="h-3 w-3" />
-                Copiar
+                <Check v-if="copiedError" class="h-3 w-3 text-[var(--success)]" />
+                <Copy v-else class="h-3 w-3" />
+                {{ copiedError ? 'Copiado' : 'Copiar' }}
               </button>
               <button
                 type="button"
@@ -559,18 +649,19 @@ async function submitEditMessage(msgId: string) {
             </div>
           </div>
         </div>
-
-        <!-- Scroll to bottom floating button -->
-        <button
-          v-if="!isNearBottom"
-          type="button"
-          class="sticky bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-lg hover:bg-[var(--bg-hover)]"
-          @click="scrollToBottom(true)"
-        >
-          <ArrowDown class="h-3.5 w-3.5" />
-          Voltar ao final
-        </button>
       </div>
+
+      <!-- Scroll to bottom floating button (overlaid cleanly outside scroll flow) -->
+      <button
+        v-if="!isNearBottom"
+        type="button"
+        class="absolute bottom-4 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-lg transition hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+        @click="scrollToBottom(true)"
+      >
+        <ArrowDown class="h-3.5 w-3.5 text-[var(--accent)]" />
+        Voltar ao final
+      </button>
+    </div>
 
       <!-- Docked Queue + Composer -->
       <div class="shrink-0 border-t border-[var(--border-subtle)] px-5 py-3">

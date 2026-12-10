@@ -92,21 +92,29 @@ const approvalMeta = computed(() => getApprovalMeta(activity.approval_status));
 
 async function copyCmd(e: MouseEvent) {
   e.stopPropagation();
-  await platform.copyClipboard(commandText.value);
-  copiedCmd.value = true;
-  setTimeout(() => {
-    copiedCmd.value = false;
-  }, 1400);
+  try {
+    await platform.copyClipboard(commandText.value);
+    copiedCmd.value = true;
+    setTimeout(() => {
+      copiedCmd.value = false;
+    }, 1400);
+  } catch {
+    // ignore clipboard errors
+  }
 }
 
 async function copyOutput(e: MouseEvent) {
   e.stopPropagation();
   if (!parsedShell.value.cleanedOutput) return;
-  await platform.copyClipboard(parsedShell.value.cleanedOutput);
-  copiedOut.value = true;
-  setTimeout(() => {
-    copiedOut.value = false;
-  }, 1400);
+  try {
+    await platform.copyClipboard(parsedShell.value.cleanedOutput);
+    copiedOut.value = true;
+    setTimeout(() => {
+      copiedOut.value = false;
+    }, 1400);
+  } catch {
+    // ignore clipboard errors
+  }
 }
 </script>
 

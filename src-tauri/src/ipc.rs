@@ -2799,35 +2799,59 @@ pub async fn run_automation(
         .cloned()
         .ok_or_else(|| String::from("Automação não encontrada"))?;
 
-    let pid = item
-        .project_id
-        .or_else(|| None)
-        .ok_or_else(|| ())
-        .or_else(|_| Err(()));
-    let project_id = match pid {
-        Ok(id) if state.projects.read().await.iter().any(|p| p.id == id) => id,
-        _ => state
-            .projects
-            .read()
-            .await
-            .first()
-            .map(|p| p.id)
-            .ok_or_else(|| String::from("Abra uma pasta de projeto primeiro."))?,
+    let project_id = {
+        let projects = state.projects.read().await;
+        if let Some(pid) = item.project_id.filter(|id| projects.iter().any(|p| p.id == *id)) {
+            pid
+        } else {
+            let active_sid = *state.active_session_id.read().await;
+            let from_active = if let Some(sid) = active_sid {
+                state
+                    .sessions
+                    .read()
+                    .await
+                    .iter()
+                    .find(|s| s.id == sid && !s.project_id.is_nil())
+                    .map(|s| s.project_id)
+            } else {
+                None
+            };
+            from_active
+                .filter(|id| projects.iter().any(|p| p.id == *id))
+                .or_else(|| projects.first().map(|p| p.id))
+                .unwrap_or_else(Uuid::nil)
+        }
     };
 
-    let mut sess = create_session_internal(&app, &state, project_id, false).await?;
+    let created = create_session_internal(&app, &state, project_id, false).await?;
+    let sess_id = created.id;
     {
         let mut sessions = state.sessions.write().await;
-        if let Some(s) = sessions.iter_mut().find(|x| x.id == sess.id) {
+        if let Some(s) = sessions.iter_mut().find(|x| x.id == sess_id) {
             s.title = item.title.clone();
             if item.autopilot {
                 s.permission_mode = PermissionMode::Autopilot;
             }
-            sess = s.clone();
+            let _ = app.emit("session:updated", s.clone());
         }
     }
-    dispatch_prompt_internal(app, Arc::clone(&state), sess.id, item.prompt, Vec::new()).await?;
-    Ok(sess)
+    state.persist_session(sess_id).await;
+
+    dispatch_prompt_internal(app.clone(), Arc::clone(&state), sess_id, item.prompt, Vec::new())
+        .await?;
+
+    let updated = {
+        state
+            .sessions
+            .read()
+            .await
+            .iter()
+            .find(|x| x.id == sess_id)
+            .cloned()
+            .unwrap_or(created)
+    };
+    let _ = app.emit("session:updated", updated.clone());
+    Ok(updated)
 }
 
 #[tauri::command]

@@ -92,6 +92,15 @@ export const useSessionStore = defineStore('session', () => {
   function upsertSession(sess: Session) {
     const idx = sessions.value.findIndex((s) => s.id === sess.id);
     if (idx >= 0) {
+      const existing = sessions.value[idx];
+      if (
+        existing &&
+        isSessionBusy(existing) &&
+        sess.messages.length === 0 &&
+        existing.messages.length > 0
+      ) {
+        return;
+      }
       sessions.value[idx] = sess;
     } else {
       sessions.value.push(sess);

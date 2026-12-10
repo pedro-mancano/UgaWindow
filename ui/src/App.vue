@@ -4,6 +4,7 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import AutomationsView from './components/AutomationsView.vue';
 import ChatWorkspace from './components/ChatWorkspace.vue';
 import CommandPalette from './components/CommandPalette.vue';
+import ContextMenu from './components/ContextMenu.vue';
 import CustomizationsView from './components/CustomizationsView.vue';
 import RightPanel from './components/RightPanel.vue';
 import RightRail from './components/RightRail.vue';
@@ -325,6 +326,7 @@ onUnmounted(() => {
     </div>
 
     <CommandPalette />
+    <ContextMenu />
 
     <!-- Toast Stack -->
     <div class="pointer-events-none fixed bottom-4 right-14 z-50 flex max-w-md flex-col gap-2">
@@ -346,7 +348,7 @@ onUnmounted(() => {
             v-if="toast.isError"
             type="button"
             class="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            @click="platform.copyClipboard(toast.message)"
+            @click="platform.copyClipboard(toast.message).then(() => appStore.showToast('Mensagem copiada')).catch(() => {})"
           >
             Copiar
           </button>

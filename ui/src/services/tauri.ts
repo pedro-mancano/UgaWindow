@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type {
   AppSettings,
   AuthState,
@@ -149,7 +149,27 @@ export const platform = {
     return typeof res === 'string' ? res : null;
   },
   openExternalUrl: (url: string) => openUrl(url),
-  copyClipboard: (text: string) => writeText(text),
+  copyClipboard: async (text: string): Promise<void> => {
+    try {
+      await writeText(text);
+    } catch {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('Falha ao copiar para a área de transferência');
+      }
+    }
+  },
+  readClipboard: async (): Promise<string> => {
+    try {
+      return await readText();
+    } catch {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        return await navigator.clipboard.readText();
+      }
+      return '';
+    }
+  },
   windowControls: {
     minimize: () => getCurrentWindow().minimize(),
     toggleMaximize: () => getCurrentWindow().toggleMaximize(),

@@ -1,6 +1,6 @@
 ---
 name: tauri-v2-rust-bridge
-description: Padrões de integração Tauri v2 + backend Rust assíncrono (tokio) para o UgaWindow portátil: comandos tipados, eventos, WebView2 data_directory portátil, janela frameless e plugins oficiais.
+description: "Padrões de integração Tauri v2 + backend Rust assíncrono (tokio) para o UgaWindow portátil: comandos tipados, eventos, WebView2 data_directory portátil, janela frameless e plugins oficiais."
 ---
 
 # Tauri v2 Rust Bridge — UgaWindow

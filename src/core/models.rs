@@ -218,6 +218,7 @@ pub struct CatalogState {
     pub effort_config_id: Option<String>,
     pub fusion_tier_config_id: Option<String>,
     pub context_tier_config_id: Option<String>,
+    pub agent_config_id: Option<String>,
     pub available_commands: Vec<SlashCommandSpec>,
 }
 
@@ -613,7 +614,11 @@ pub fn parse_copilot_quota(text: &str, json: Option<&serde_json::Value>) -> Copi
             }
         }
 
-        if low.starts_with("plan") || low.contains("plan:") {
+        if low.starts_with("plan")
+            || low.contains("plan:")
+            || low.contains("credit")
+            || low.contains("premium")
+        {
             if info.percent_used.is_none() {
                 if let Some(pct_idx) = trimmed.find('%') {
                     let prefix = &trimmed[..pct_idx];
@@ -1314,5 +1319,10 @@ mod tests {
         assert!(empty.quota_used.is_none());
         assert!(empty.quota_limit.is_none());
         assert!(empty.percent_used.is_none());
+
+        let fractional = parse_copilot_quota("Premium requests: 0.33 / 300.00", None);
+        assert!((fractional.quota_used.unwrap_or_default() - 0.33).abs() < 1e-6);
+        assert!((fractional.quota_limit.unwrap_or_default() - 300.0).abs() < 1e-6);
+        assert!((fractional.percent_used.unwrap_or_default() - 0.11).abs() < 1e-4);
     }
 }

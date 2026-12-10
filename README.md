@@ -27,7 +27,7 @@ Inspirado na experiência agent-first do **Antigravity**, **VS Code Agents Windo
 
 ## Como Usar a Versão Portátil (Release)
 
-1. Baixe o arquivo `UgaWindow-v1.2.1-windows-x64-portable.zip` na página de [Releases](../../releases).
+1. Baixe o arquivo `UgaWindow-v1.2.2-windows-x64-portable.zip` na página de [Releases](../../releases).
 2. Extraia o `.zip` para qualquer pasta (ex.: `C:\Apps\UgaWindow\`).
 3. Dê clique duplo em **`UgaWindow.exe`**.
    - Para testar a interface completa sem login no Copilot, execute via terminal: `.\UgaWindow.exe --mock`

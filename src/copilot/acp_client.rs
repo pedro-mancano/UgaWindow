@@ -74,6 +74,7 @@ impl RealCopilotBackend {
         cwd: &Path,
         session_id: Option<Uuid>,
         context_tier: Option<ContextTier>,
+        custom_agent: Option<&str>,
     ) -> Result<AcpProcess, BackendError> {
         let mut cmd = Command::new(binary);
         cmd.current_dir(cwd)
@@ -87,6 +88,16 @@ impl RealCopilotBackend {
             .kill_on_drop(true);
         if context_tier == Some(ContextTier::LongContext) {
             cmd.arg("--context").arg("long_context");
+        }
+        if let Some(agent_name) = custom_agent {
+            let trimmed = agent_name.trim();
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("agent")
+                && !trimmed.eq_ignore_ascii_case("plan")
+                && !trimmed.eq_ignore_ascii_case("autopilot")
+            {
+                cmd.arg("--agent").arg(trimmed);
+            }
         }
         self.configure_portable_env(&mut cmd);
 
@@ -126,7 +137,7 @@ impl CopilotBackend for RealCopilotBackend {
         };
 
         let cwd = self.paths.exe_dir.clone();
-        let proc = match self.spawn_acp_process(&binary, &cwd, None, None) {
+        let proc = match self.spawn_acp_process(&binary, &cwd, None, None, None) {
             Ok(p) => p,
             Err(err) => {
                 self.diagnostics
@@ -267,6 +278,7 @@ impl CopilotBackend for RealCopilotBackend {
             &req.working_dir,
             Some(req.session_id),
             Some(req.context_tier),
+            Some(&req.agent_mode),
         )?;
         let sync_tier_fallback = {
             let paths = self.paths.clone();
@@ -402,7 +414,7 @@ impl CopilotBackend for RealCopilotBackend {
         };
 
         let cwd = self.paths.exe_dir.clone();
-        let Ok(proc) = self.spawn_acp_process(&binary, &cwd, None, None) else {
+        let Ok(proc) = self.spawn_acp_process(&binary, &cwd, None, None, None) else {
             info.fetched_at = Some(Utc::now());
             return info;
         };
@@ -564,14 +576,29 @@ where
             .await;
     }
 
-    let mode_uri = if req.agent_mode == "plan" {
+    let mode_trimmed = req.agent_mode.trim();
+    let is_custom_agent = !mode_trimmed.is_empty()
+        && !mode_trimmed.eq_ignore_ascii_case("agent")
+        && !mode_trimmed.eq_ignore_ascii_case("plan")
+        && !mode_trimmed.eq_ignore_ascii_case("autopilot");
+
+    let mode_uri = if mode_trimmed.eq_ignore_ascii_case("plan") {
         "https://agentclientprotocol.com/protocol/session-modes#plan"
+    } else if mode_trimmed.eq_ignore_ascii_case("autopilot") {
+        "https://agentclientprotocol.com/protocol/session-modes#autopilot"
     } else {
         "https://agentclientprotocol.com/protocol/session-modes#agent"
     };
     let _ = proc
         .set_config_option(&remote_session_id, "mode", mode_uri)
         .await;
+
+    if let Some(agent_cfg) = &catalog.agent_config_id {
+        let target_agent = if is_custom_agent { mode_trimmed } else { "" };
+        let _ = proc
+            .set_config_option(&remote_session_id, agent_cfg, target_agent)
+            .await;
+    }
 
     let _ = proc
         .set_config_option(&remote_session_id, "allow_all", "off")
@@ -1495,6 +1522,8 @@ fn apply_config_options(options: &[Value], catalog: &mut CatalogState) {
                 .iter()
                 .filter_map(|c| ContextTier::from_wire(&c.value))
                 .collect();
+        } else if id_low == "agent" || cat_low == "_agent" || cat_low == "agent" {
+            catalog.agent_config_id = Some(opt.id.clone());
         }
     }
 
@@ -1503,55 +1532,85 @@ fn apply_config_options(options: &[Value], catalog: &mut CatalogState) {
         let cat_low = opt.category.to_ascii_lowercase();
         if id_low == "model" || cat_low == "model" {
             catalog.model_config_id = Some(opt.id.clone());
-            catalog.models = opt
-                .options
-                .iter()
-                .map(|choice| {
-                    let is_fusion = choice.value.eq_ignore_ascii_case("auto")
-                        || choice.value.eq_ignore_ascii_case("fusion")
-                        || choice.name.to_ascii_lowercase().contains("fusion");
-                    let supported_efforts = if is_fusion {
-                        if fusion_efforts.is_empty() {
-                            vec![EffortLevel::Standard, EffortLevel::High, EffortLevel::Max]
-                        } else {
-                            fusion_efforts.clone()
-                        }
+            let mut deduped: Vec<ModelSpec> = Vec::new();
+            for choice in &opt.options {
+                let is_fusion = choice.value.eq_ignore_ascii_case("auto")
+                    || choice.value.eq_ignore_ascii_case("fusion")
+                    || choice.value.eq_ignore_ascii_case("copilot-fusion")
+                    || choice.name.to_ascii_lowercase().contains("fusion");
+                let supported_efforts = if is_fusion {
+                    if fusion_efforts.is_empty() {
+                        vec![EffortLevel::Standard, EffortLevel::High, EffortLevel::Max]
                     } else {
-                        model_efforts.clone()
-                    };
-                    let supported_contexts = if !context_tiers.is_empty() {
-                        context_tiers.clone()
-                    } else if is_fusion || model_supports_long_context(&choice.value) {
-                        vec![ContextTier::Default, ContextTier::LongContext]
-                    } else {
-                        vec![ContextTier::Default]
-                    };
-                    ModelSpec {
-                        id: choice.value.clone(),
-                        name: if is_fusion && choice.name.eq_ignore_ascii_case("auto") {
-                            String::from("Copilot Fusion")
-                        } else if choice.name.is_empty() {
-                            choice.value.clone()
-                        } else {
-                            choice.name.clone()
-                        },
-                        description: choice.description.clone(),
-                        is_fusion,
-                        supported_efforts,
-                        default_effort: if is_fusion {
-                            Some(EffortLevel::Standard)
-                        } else {
-                            model_efforts.first().copied()
-                        },
-                        supported_contexts,
-                        badge: if is_fusion {
-                            Some(String::from("Fusion"))
-                        } else {
-                            None
-                        },
+                        fusion_efforts.clone()
                     }
-                })
-                .collect();
+                } else {
+                    model_efforts.clone()
+                };
+                let supported_contexts = if !context_tiers.is_empty() {
+                    context_tiers.clone()
+                } else if is_fusion || model_supports_long_context(&choice.value) {
+                    vec![ContextTier::Default, ContextTier::LongContext]
+                } else {
+                    vec![ContextTier::Default]
+                };
+
+                if is_fusion {
+                    if let Some(existing) = deduped.iter_mut().find(|m| m.is_fusion) {
+                        if choice.value.eq_ignore_ascii_case("auto") {
+                            existing.id = choice.value.clone();
+                        }
+                        for ef in supported_efforts {
+                            if !existing.supported_efforts.contains(&ef) {
+                                existing.supported_efforts.push(ef);
+                            }
+                        }
+                        for ctx in supported_contexts {
+                            if !existing.supported_contexts.contains(&ctx) {
+                                existing.supported_contexts.push(ctx);
+                            }
+                        }
+                        if existing.description.is_empty() && !choice.description.is_empty() {
+                            existing.description = choice.description.clone();
+                        }
+                        continue;
+                    }
+                } else if deduped
+                    .iter()
+                    .any(|m| m.id.eq_ignore_ascii_case(&choice.value))
+                {
+                    continue;
+                }
+
+                deduped.push(ModelSpec {
+                    id: choice.value.clone(),
+                    name: if is_fusion
+                        && (choice.name.eq_ignore_ascii_case("auto")
+                            || choice.name.trim().is_empty())
+                    {
+                        String::from("Copilot Fusion")
+                    } else if choice.name.is_empty() {
+                        choice.value.clone()
+                    } else {
+                        choice.name.clone()
+                    },
+                    description: choice.description.clone(),
+                    is_fusion,
+                    supported_efforts,
+                    default_effort: if is_fusion {
+                        Some(EffortLevel::Standard)
+                    } else {
+                        model_efforts.first().copied()
+                    },
+                    supported_contexts,
+                    badge: if is_fusion {
+                        Some(String::from("Fusion"))
+                    } else {
+                        None
+                    },
+                });
+            }
+            catalog.models = deduped;
         }
     }
 }
@@ -2090,6 +2149,11 @@ fn first_f64(obj: &Value, keys: &[&str]) -> Option<f64> {
         if let Some(v) = obj.get(*k) {
             if let Some(f) = v.as_f64() {
                 return Some(f);
+            }
+            if let Some(s) = v.as_str() {
+                if let Ok(f) = s.trim().replace(',', ".").parse::<f64>() {
+                    return Some(f);
+                }
             }
         }
     }
@@ -2855,5 +2919,38 @@ mod tests {
             cat.models[0].supported_contexts,
             vec![ContextTier::Default, ContextTier::LongContext]
         );
+    }
+
+    #[test]
+    fn deduplicates_fusion_models_and_parses_agent_config_option() {
+        let session_result = json!({
+            "sessionId": "s-dedup",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "options": [
+                        { "value": "auto", "name": "Copilot Fusion" },
+                        { "value": "fusion", "name": "Copilot Fusion" },
+                        { "value": "gpt-5.4", "name": "GPT-5.4" },
+                        { "value": "gpt-5.4", "name": "GPT-5.4" }
+                    ]
+                },
+                {
+                    "id": "agent",
+                    "category": "_agent",
+                    "options": [
+                        { "value": "", "name": "Copilot" },
+                        { "value": "qa-bot", "name": "qa-bot" }
+                    ]
+                }
+            ]
+        });
+        let cat = parse_catalog_from_session_result(&session_result);
+        assert_eq!(cat.agent_config_id.as_deref(), Some("agent"));
+        assert_eq!(cat.models.len(), 2);
+        assert_eq!(cat.models.iter().filter(|m| m.is_fusion).count(), 1);
+        assert_eq!(cat.models[0].id, "auto");
+        assert_eq!(cat.models[1].id, "gpt-5.4");
     }
 }

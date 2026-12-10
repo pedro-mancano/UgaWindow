@@ -35,9 +35,9 @@ const quotaLabel = computed(() => {
   const r = quotaRatio.value;
   if (q.quota_used !== null && q.quota_limit !== null && r !== null) {
     const unit = q.quota_unit ?? 'créditos';
-    return `${q.quota_used.toFixed(1)} / ${q.quota_limit.toFixed(1)} ${unit} (${Math.round(r * 100)}%)`;
+    return `${q.quota_used.toFixed(2)} / ${q.quota_limit.toFixed(2)} ${unit} (${(r * 100).toFixed(1)}%)`;
   }
-  if (r !== null) return `${Math.round(r * 100)}% usado`;
+  if (r !== null) return `${(r * 100).toFixed(1)}% usado`;
   return 'Não reportado pelo runtime';
 });
 

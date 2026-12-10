@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { shallowRef } from 'vue';
-import { Play, Plus, ShieldCheck, Trash2, Zap } from 'lucide-vue-next';
+import { Loader2, Play, Plus, ShieldCheck, Trash2, Zap } from 'lucide-vue-next';
 import { ipc } from '../services/tauri';
 import { useAppStore } from '../stores/appStore';
 import { useCustomizationsStore } from '../stores/customizationsStore';
@@ -15,6 +15,7 @@ const title = shallowRef('');
 const prompt = shallowRef('');
 const autopilot = shallowRef(true);
 const creating = shallowRef(false);
+const runningId = shallowRef<string | null>(null);
 
 async function create() {
   const t = title.value.trim();
@@ -35,13 +36,18 @@ async function create() {
 }
 
 async function runNow(id: string) {
+  if (runningId.value) return;
+  runningId.value = id;
   try {
     const sess = await ipc.runAutomation(id);
     sessionStore.upsertSession(sess);
     sessionStore.activeSessionId = sess.id;
     appStore.pushNav({ kind: 'session', sessionId: sess.id });
+    appStore.showToast(`Automação "${sess.title}" iniciada`);
   } catch (err) {
     appStore.showToast(String(err), true);
+  } finally {
+    runningId.value = null;
   }
 }
 
@@ -189,11 +195,13 @@ async function remove(id: string) {
             <div class="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                class="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-[var(--accent-hover)]"
+                :disabled="runningId === item.id"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
                 @click="runNow(item.id)"
               >
-                <Play class="h-3.5 w-3.5" :stroke-width="1.8" />
-                Executar
+                <Loader2 v-if="runningId === item.id" class="h-3.5 w-3.5 animate-spin" :stroke-width="1.8" />
+                <Play v-else class="h-3.5 w-3.5" :stroke-width="1.8" />
+                {{ runningId === item.id ? 'Iniciando...' : 'Executar' }}
               </button>
               <button
                 type="button"

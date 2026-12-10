@@ -16,9 +16,13 @@ async function startLogin(mode: 'device' | 'web') {
 
 async function copyCode() {
   if (!appStore.loginUserCode) return;
-  await platform.copyClipboard(appStore.loginUserCode);
-  copied.value = true;
-  window.setTimeout(() => (copied.value = false), 1800);
+  try {
+    await platform.copyClipboard(appStore.loginUserCode);
+    copied.value = true;
+    window.setTimeout(() => (copied.value = false), 1800);
+  } catch {
+    // ignore clipboard errors
+  }
 }
 </script>
 

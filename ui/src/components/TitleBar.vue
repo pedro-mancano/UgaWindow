@@ -61,9 +61,9 @@ const authBadge = computed(() => {
   const q = appStore.quota;
   const pct =
     q.percent_used !== null
-      ? ` · ${Math.round(q.percent_used)}%`
-      : q.quota_used !== null && q.quota_limit
-        ? ` · ${Math.round((q.quota_used / q.quota_limit) * 100)}%`
+      ? ` · ${q.percent_used.toFixed(1)}%`
+      : q.quota_used !== null && q.quota_limit && q.quota_limit > 0
+        ? ` · ${((q.quota_used / q.quota_limit) * 100).toFixed(1)}%`
         : q.plan_name
           ? ` · ${q.plan_name}`
           : '';

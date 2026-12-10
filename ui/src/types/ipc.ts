@@ -65,6 +65,7 @@ export interface CatalogState {
   effort_config_id: string | null;
   fusion_tier_config_id: string | null;
   context_tier_config_id?: string | null;
+  agent_config_id?: string | null;
   available_commands: SlashCommandSpec[];
 }
 

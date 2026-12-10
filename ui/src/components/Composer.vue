@@ -73,9 +73,26 @@ const isBusy = computed(() =>
   session.value ? sessionStore.isSessionBusy(session.value) : false,
 );
 
+const catalogModels = computed(() => {
+  const out = [] as typeof appStore.catalog.models;
+  const seenIds = new Set<string>();
+  let seenFusion = false;
+  for (const m of appStore.catalog.models) {
+    const idKey = m.id.toLowerCase();
+    if (seenIds.has(idKey)) continue;
+    if (m.is_fusion || m.name.toLowerCase().includes('fusion')) {
+      if (seenFusion) continue;
+      seenFusion = true;
+    }
+    seenIds.add(idKey);
+    out.push(m);
+  }
+  return out;
+});
+
 const selectedModel = computed(() => {
   const id = session.value?.selected_model_id ?? appStore.settings.last_model_id;
-  return appStore.catalog.models.find((m) => m.id === id) ?? appStore.catalog.models[0];
+  return catalogModels.value.find((m) => m.id === id) ?? catalogModels.value[0];
 });
 
 const availableEfforts = computed<EffortLevel[]>(() => {
@@ -361,7 +378,7 @@ const slashOptions = computed<SlashOption[]>(() => {
     description: s.description || 'Skill personalizada',
     badge: 'Skill',
     action: () => {
-      sessionStore.draft = `Use a skill "${s.name}": `;
+      sessionStore.draft = `/${s.name} `;
     },
   }));
 
@@ -375,7 +392,11 @@ const slashOptions = computed<SlashOption[]>(() => {
   }));
 
   const acpCmds: SlashOption[] = appStore.catalog.available_commands
-    .filter((c) => !builtins.some((b) => b.name === `/${c.name}`))
+    .filter(
+      (c) =>
+        !builtins.some((b) => b.name === `/${c.name}`) &&
+        !skillCmds.some((s) => s.name === `/${c.name}`),
+    )
     .map((c) => ({
       name: `/${c.name}`,
       description: c.description,
@@ -848,7 +869,7 @@ function handleKeydown(e: KeyboardEvent) {
 
             <div class="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
               <button
-                v-for="m in appStore.catalog.models"
+                v-for="m in catalogModels"
                 :key="m.id"
                 type="button"
                 class="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition"
@@ -1011,7 +1032,11 @@ function handleKeydown(e: KeyboardEvent) {
               <div class="flex justify-between">
                 <span>Créditos / Req.:</span>
                 <span class="font-mono tabular-nums">
-                  {{ session.usage.total_credits !== null ? session.usage.total_credits : '—' }}
+                  {{
+                    session.usage.total_credits !== null
+                      ? `${session.usage.total_credits.toFixed(2)} cr`
+                      : '—'
+                  }}
                 </span>
               </div>
               <div v-if="session.usage.last_fusion_submodel" class="flex justify-between">

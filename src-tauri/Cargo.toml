@@ -1,6 +1,6 @@
 [package]
 name = "uga_window_tauri"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 description = "Shell Tauri v2 portátil para o UgaWindow"
 
