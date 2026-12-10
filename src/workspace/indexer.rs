@@ -4,11 +4,12 @@ use anyhow::{Context, Result};
 use ignore::WalkBuilder;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use serde::Serialize;
 
 use super::changes::should_skip_dir_name;
 
 /// Arquivo indexado para `@arquivo`, Quick Open (`Ctrl+P`) e Explorer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct IndexedFile {
     pub rel_path: PathBuf,
     pub rel_display: String,

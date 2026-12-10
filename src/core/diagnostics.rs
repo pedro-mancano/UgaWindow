@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result};
 use chrono::Local;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -13,7 +14,7 @@ const MAX_ROTATED_LOGS: usize = 5;
 const MAX_MEMORY_ENTRIES: usize = 1200;
 const MAX_RPC_PAYLOAD_BYTES: usize = 16 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogCategory {
     State,
     AcpRpc,
@@ -22,7 +23,7 @@ pub enum LogCategory {
     General,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogFilter {
     All,
     State,
@@ -58,7 +59,7 @@ impl RpcDirection {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct LogEntry {
     pub ts_ms: i64,
     pub time_label: String,

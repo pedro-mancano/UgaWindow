@@ -1,0 +1,449 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  AlertCircle,
+  ArrowDown,
+  Copy,
+  FolderOpen,
+  Loader2,
+  MessageSquarePlus,
+  Paperclip,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-vue-next';
+import { ipc, platform } from '../services/tauri';
+import { useAppStore } from '../stores/appStore';
+import { useSessionStore } from '../stores/sessionStore';
+import AssistantMessage from './AssistantMessage.vue';
+import AuthBanner from './AuthBanner.vue';
+import Composer from './Composer.vue';
+import PermissionCard from './PermissionCard.vue';
+import PlanChecklistCard from './PlanChecklistCard.vue';
+import QueueBar from './QueueBar.vue';
+
+const appStore = useAppStore();
+const sessionStore = useSessionStore();
+
+const scrollContainerRef = ref<HTMLElement | null>(null);
+const isNearBottom = ref(true);
+const nowMs = ref(Date.now());
+let timerHandle: ReturnType<typeof setInterval> | null = null;
+
+const session = computed(() => sessionStore.activeSession);
+const isBusy = computed(() =>
+  session.value ? sessionStore.isSessionBusy(session.value) : false,
+);
+
+const statusSummary = computed(() => {
+  const st = session.value?.status;
+  if (!st || typeof st === 'string') return '';
+  if ('Working' in st) return st.Working.summary;
+  if ('AwaitingPermission' in st) return st.AwaitingPermission.summary;
+  return '';
+});
+
+const sessionError = computed(() => {
+  const st = session.value?.status;
+  if (st && typeof st === 'object' && 'Error' in st) {
+    return st.Error.message;
+  }
+  return null;
+});
+
+const elapsedSeconds = computed(() => {
+  if (!session.value || !isBusy.value) return null;
+  const started = sessionStore.turnStartedMs[session.value.id];
+  if (!started) return null;
+  return Math.max(0, Math.floor((nowMs.value - started) / 1000));
+});
+
+onMounted(() => {
+  timerHandle = setInterval(() => {
+    if (isBusy.value) {
+      nowMs.value = Date.now();
+    }
+  }, 500);
+});
+
+onUnmounted(() => {
+  if (timerHandle) clearInterval(timerHandle);
+});
+
+function handleScroll() {
+  const el = scrollContainerRef.value;
+  if (!el) return;
+  const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+  isNearBottom.value = dist < 80;
+}
+
+function scrollToBottom(smooth = true) {
+  const el = scrollContainerRef.value;
+  if (!el) return;
+  el.scrollTo({
+    top: el.scrollHeight,
+    behavior: smooth ? 'smooth' : 'auto',
+  });
+}
+
+watch(
+  () => [
+    session.value?.id,
+    session.value?.messages.length,
+    session.value?.messages[session.value.messages.length - 1]?.content.length,
+    session.value?.messages[session.value.messages.length - 1]?.activities.length,
+  ],
+  () => {
+    if (isNearBottom.value) {
+      void nextTick(() => scrollToBottom(false));
+    }
+  },
+);
+
+async function openFolder() {
+  try {
+    const picked = await platform.pickFolder();
+    if (!picked) return;
+    const sess = await sessionStore.openProjectFolder(picked);
+    appStore.pushNav({ kind: 'session', sessionId: sess.id });
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
+}
+
+async function startFreeChat() {
+  try {
+    const sess = await sessionStore.createChatSession();
+    appStore.pushNav({ kind: 'session', sessionId: sess.id });
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
+}
+
+async function restartCurrent() {
+  if (!session.value) return;
+  try {
+    const restarted = await ipc.restartSession(session.value.id);
+    sessionStore.upsertSession(restarted);
+    appStore.showToast('Sessão reiniciada');
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  }
+}
+
+function useStarterPrompt(text: string) {
+  sessionStore.draft = text;
+}
+
+const editingMsgId = ref<string | null>(null);
+const editingText = ref('');
+const savingEdit = ref(false);
+
+function startEditMessage(msgId: string, content: string) {
+  editingMsgId.value = msgId;
+  editingText.value = content;
+}
+
+function cancelEditMessage() {
+  editingMsgId.value = null;
+  editingText.value = '';
+}
+
+async function submitEditMessage(msgId: string) {
+  if (!session.value || savingEdit.value) return;
+  const text = editingText.value.trim();
+  if (!text) return;
+  savingEdit.value = true;
+  try {
+    editingMsgId.value = null;
+    await ipc.editAndResendMessage(session.value.id, msgId, text);
+  } catch (err) {
+    appStore.showToast(String(err), true);
+  } finally {
+    savingEdit.value = false;
+  }
+}
+</script>
+
+<template>
+  <section class="flex min-w-0 flex-1 flex-col bg-[var(--bg-base)]">
+    <AuthBanner />
+
+    <!-- Session sub-header -->
+    <div
+      v-if="session"
+      class="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <h2 class="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+          {{ session.title }}
+        </h2>
+        <span
+          v-if="isBusy"
+          class="inline-flex items-center gap-1 rounded-full bg-[var(--accent)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+        >
+          <Loader2 class="h-3 w-3 animate-spin" />
+          Trabalhando
+        </span>
+        <span
+          v-else-if="session.status === 'Done'"
+          class="rounded-full bg-[var(--success)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--success)]"
+        >
+          Concluído
+        </span>
+      </div>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        title="Recomeçar sessão mantendo o workspace"
+        @click="restartCurrent"
+      >
+        <RotateCcw class="h-3.5 w-3.5" />
+        Recomeçar
+      </button>
+    </div>
+
+    <!-- Empty state (no session or empty messages) -->
+    <div
+      v-if="!session || session.messages.length === 0"
+      class="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8"
+    >
+      <div class="w-full" style="max-width: var(--timeline-max-w)">
+        <div class="mb-6 text-center">
+          <div
+            class="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--accent)] shadow-sm"
+          >
+            <Sparkles class="h-5 w-5" />
+          </div>
+          <h1 class="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
+            UgaWindow · GitHub Copilot
+          </h1>
+          <p class="mt-1 text-[13px] text-[var(--text-secondary)]">
+            Mission control portátil para sessões assíncronas, diffs e execução local.
+          </p>
+        </div>
+
+        <div v-if="!session" class="flex flex-wrap justify-center gap-2.5">
+          <button
+            type="button"
+            class="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-[13px] font-medium text-white hover:bg-[var(--accent-hover)]"
+            @click="startFreeChat"
+          >
+            <MessageSquarePlus class="h-4 w-4" />
+            Iniciar Chat (sem projeto)
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            @click="openFolder"
+          >
+            <FolderOpen class="h-4 w-4" />
+            Abrir pasta de projeto
+          </button>
+          <button
+            v-if="sessionStore.projects.length > 0"
+            type="button"
+            class="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            @click="sessionStore.createSession(sessionStore.projects[0]!.id, false)"
+          >
+            <Plus class="h-4 w-4" />
+            Nova sessão em {{ sessionStore.projects[0]!.name }}
+          </button>
+        </div>
+
+        <template v-else>
+          <div class="mb-4 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              class="rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1 text-[12px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+              @click="useStarterPrompt('Analise a arquitetura deste projeto e resuma os principais módulos.')"
+            >
+              Analisar arquitetura
+            </button>
+            <button
+              type="button"
+              class="rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1 text-[12px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+              @click="useStarterPrompt('Rode os testes do projeto e corrija eventuais falhas encontradas.')"
+            >
+              Rodar e corrigir testes
+            </button>
+            <button
+              type="button"
+              class="rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1 text-[12px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+              @click="useStarterPrompt('Revise os arquivos alterados recentemente em busca de bugs ou melhorias.')"
+            >
+              Revisar alterações
+            </button>
+          </div>
+          <Composer />
+        </template>
+      </div>
+    </div>
+
+    <!-- Active timeline -->
+    <template v-else>
+      <div
+        ref="scrollContainerRef"
+        class="relative flex-1 overflow-y-auto px-5 py-5"
+        @scroll="handleScroll"
+      >
+        <div
+          class="mx-auto space-y-5"
+          style="max-width: var(--timeline-max-w)"
+        >
+          <template v-for="msg in session.messages" :key="msg.id">
+            <!-- User message -->
+            <div v-if="msg.role === 'User'" class="group flex flex-col items-end gap-1">
+              <div
+                v-if="editingMsgId === msg.id"
+                class="w-full max-w-[85%] rounded-xl border border-[var(--accent)] bg-[var(--bg-surface)] p-3"
+              >
+                <textarea
+                  v-model="editingText"
+                  rows="3"
+                  class="w-full resize-y bg-transparent text-[13.5px] leading-[1.5] text-[var(--text-primary)] focus:outline-none"
+                  @keydown.ctrl.enter.prevent="submitEditMessage(msg.id)"
+                  @keydown.esc.prevent="cancelEditMessage"
+                />
+                <div class="mt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    class="rounded-md border border-[var(--border)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    @click="cancelEditMessage"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="!editingText.trim() || savingEdit"
+                    class="rounded-md bg-[var(--accent)] px-3 py-1 text-[11.5px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-40"
+                    @click="submitEditMessage(msg.id)"
+                  >
+                    Salvar e Reenviar
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-else
+                class="max-w-[85%] rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-[13.5px] leading-[1.5] text-[var(--text-primary)] select-text"
+              >
+                <div class="whitespace-pre-wrap break-words">{{ msg.content }}</div>
+                <div
+                  v-if="msg.attachments.length > 0"
+                  class="mt-2 flex flex-wrap gap-1.5"
+                >
+                  <span
+                    v-for="att in msg.attachments"
+                    :key="att.abs_path"
+                    class="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+                  >
+                    <Paperclip class="h-3 w-3" />
+                    {{ att.display_name }}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                v-if="editingMsgId !== msg.id && !isBusy"
+                type="button"
+                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                title="Editar mensagem e reenviar"
+                @click="startEditMessage(msg.id, msg.content)"
+              >
+                <Pencil class="h-3 w-3" />
+                Editar
+              </button>
+            </div>
+
+            <!-- System notice -->
+            <div
+              v-else-if="msg.role === 'System'"
+              class="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-3 py-1.5 text-[12px] text-[var(--text-muted)]"
+            >
+              {{ msg.content }}
+            </div>
+
+            <!-- Assistant message -->
+            <AssistantMessage v-else :message="msg" />
+          </template>
+
+          <!-- Live step timer -->
+          <div
+            v-if="isBusy"
+            class="flex items-center gap-2 text-[12px] text-[var(--text-muted)]"
+          >
+            <Loader2 class="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+            <span>{{ statusSummary || 'Processando turno...' }}</span>
+            <span v-if="elapsedSeconds !== null" class="font-mono tabular-nums">
+              · {{ elapsedSeconds }}s
+            </span>
+          </div>
+
+          <!-- Plan Checklist -->
+          <PlanChecklistCard
+            v-if="session.plan.steps.length > 0"
+            :plan="session.plan"
+          />
+
+          <!-- Pending Permission Card -->
+          <PermissionCard
+            v-if="sessionStore.activePermission"
+            :request="sessionStore.activePermission"
+          />
+
+          <!-- Session Error Banner -->
+          <div
+            v-if="sessionError"
+            class="flex items-start justify-between gap-3 rounded-lg border border-[var(--danger)]/50 bg-[var(--danger)]/10 p-3 text-[12.5px] text-[var(--danger)]"
+          >
+            <div class="flex min-w-0 items-start gap-2">
+              <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
+              <div class="min-w-0 select-text whitespace-pre-wrap break-words font-mono text-[12px]">
+                {{ sessionError }}
+              </div>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded border border-[var(--danger)]/40 bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                @click="platform.copyClipboard(sessionError)"
+              >
+                <Copy class="h-3 w-3" />
+                Copiar
+              </button>
+              <button
+                type="button"
+                class="rounded border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                @click="appStore.toggleRightPanel('logs')"
+              >
+                Ver Logs
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scroll to bottom floating button -->
+        <button
+          v-if="!isNearBottom"
+          type="button"
+          class="sticky bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-lg hover:bg-[var(--bg-hover)]"
+          @click="scrollToBottom(true)"
+        >
+          <ArrowDown class="h-3.5 w-3.5" />
+          Voltar ao final
+        </button>
+      </div>
+
+      <!-- Docked Queue + Composer -->
+      <div class="shrink-0 border-t border-[var(--border-subtle)] px-5 py-3">
+        <div class="mx-auto" style="max-width: var(--timeline-max-w)">
+          <QueueBar />
+          <Composer />
+        </div>
+      </div>
+    </template>
+  </section>
+</template>

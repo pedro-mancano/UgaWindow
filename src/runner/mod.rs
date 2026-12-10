@@ -2,13 +2,15 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result};
+use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Cor ANSI simplificada para renderização no terminal do Runner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AnsiColor {
     #[default]
     Default,
@@ -22,7 +24,7 @@ pub enum AnsiColor {
 }
 
 /// Segmento estilizado de uma linha de saída do Runner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AnsiSpan {
     pub text: String,
     pub color: AnsiColor,
@@ -53,7 +55,7 @@ pub enum RunnerEvent {
 }
 
 /// Estado de uma aba individual de Background Task no Runner.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RunnerTabState {
     pub id: Uuid,
     pub title: String,
@@ -83,7 +85,7 @@ impl RunnerTabState {
 }
 
 /// Comando rápido auto-detectado para o projeto.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuickCommand {
     pub label: String,
     pub command: String,

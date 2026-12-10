@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::core::models::{AutomationItem, CatalogState};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CustomizationSection {
     Overview,
     McpServers,
@@ -30,7 +31,7 @@ impl CustomizationSection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CustomizationScope {
     Project,
     Portable,
@@ -47,7 +48,7 @@ impl CustomizationScope {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct McpServerItem {
     pub name: String,
     pub command_or_url: String,
@@ -56,7 +57,7 @@ pub struct McpServerItem {
     pub config_path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SkillItem {
     pub name: String,
     pub description: String,
@@ -64,14 +65,14 @@ pub struct SkillItem {
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct InstructionItem {
     pub name: String,
     pub scope: CustomizationScope,
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AgentItem {
     pub name: String,
     pub description: String,
@@ -79,7 +80,7 @@ pub struct AgentItem {
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct HookItem {
     pub name: String,
     pub summary: String,
@@ -87,14 +88,14 @@ pub struct HookItem {
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ToolItem {
     pub name: String,
     pub source: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CustomizationsSnapshot {
     pub project_root: Option<PathBuf>,
     pub scanned_paths: Vec<PathBuf>,

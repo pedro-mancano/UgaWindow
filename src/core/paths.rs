@@ -35,6 +35,7 @@ pub struct AppPaths {
     pub copilot_home_dir: PathBuf,
     pub copilot_cache_dir: PathBuf,
     pub copilot_logs_dir: PathBuf,
+    pub webview2_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -72,6 +73,7 @@ impl AppPaths {
             copilot_home_dir: copilot_dir.join("home"),
             copilot_cache_dir: copilot_dir.join("cache"),
             copilot_logs_dir: copilot_dir.join("logs"),
+            webview2_dir: data_dir.join("webview2"),
             data_dir,
         }
     }
@@ -86,6 +88,7 @@ impl AppPaths {
             &self.copilot_home_dir,
             &self.copilot_cache_dir,
             &self.copilot_logs_dir,
+            &self.webview2_dir,
         ];
         for dir in dirs {
             std::fs::create_dir_all(dir)

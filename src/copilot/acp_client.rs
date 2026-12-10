@@ -489,20 +489,37 @@ where
 {
     proc.initialize().await?;
 
-    let sess_val = if let Some(remote_id) = &req.remote_session_id {
+    let (sess_val, remote_session_id) = if let Some(remote_id) = &req.remote_session_id {
         match proc.load_session(remote_id, &req.working_dir).await {
-            Ok(v) => v,
-            Err(_) => proc.new_session(&req.working_dir).await?,
+            Ok(v) => {
+                let sid = v
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| remote_id.clone());
+                (v, sid)
+            }
+            Err(_) => {
+                let v = proc.new_session(&req.working_dir).await?;
+                let sid = v
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        BackendError::Protocol(String::from("sessionId ausente na resposta"))
+                    })?
+                    .to_string();
+                (v, sid)
+            }
         }
     } else {
-        proc.new_session(&req.working_dir).await?
+        let v = proc.new_session(&req.working_dir).await?;
+        let sid = v
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| BackendError::Protocol(String::from("sessionId ausente na resposta")))?
+            .to_string();
+        (v, sid)
     };
-
-    let remote_session_id = sess_val
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| BackendError::Protocol(String::from("sessionId ausente na resposta")))?
-        .to_string();
 
     let _ = tx.send(AgentEvent::RemoteSessionBound {
         session_id: req.session_id,
@@ -581,6 +598,11 @@ where
         session_id: req.session_id,
         summary: String::from("Executando no Copilot..."),
     });
+
+    // Descarta notificações de replay histórico emitidas por session/load antes do novo turno
+    if let Ok(mut rx_guard) = proc.server_rx.try_lock() {
+        while rx_guard.try_recv().is_ok() {}
+    }
 
     let prompt_req_id = proc.next_id.fetch_add(1, Ordering::Relaxed);
     let (prompt_tx, mut prompt_rx) = oneshot::channel::<Result<Value, String>>();
@@ -1129,14 +1151,23 @@ async fn handle_server_incoming(
                     .and_then(Value::as_str)
                     .unwrap_or("Solicitação de permissão")
                     .to_string();
-                let raw_input = tool_call
-                    .get("rawInput")
-                    .map(|v| serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()))
+                let raw_val = tool_call.get("rawInput");
+                let raw_input = raw_val
+                    .map(|v| {
+                        if let Some(diff) = v.get("diff").and_then(Value::as_str) {
+                            diff.to_string()
+                        } else if let Some(cmd) = v.get("command").and_then(Value::as_str) {
+                            cmd.to_string()
+                        } else {
+                            serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+                        }
+                    })
                     .unwrap_or_default();
-                let target = tool_call
-                    .get("rawInput")
+                let target = raw_val
                     .and_then(|v| {
-                        v.get("command")
+                        v.get("fileName")
+                            .or_else(|| v.get("filePath"))
+                            .or_else(|| v.get("command"))
                             .or_else(|| v.get("path"))
                             .or_else(|| v.get("file"))
                             .and_then(Value::as_str)
@@ -1815,18 +1846,46 @@ pub fn extract_telemetry_from_value(
                     "ai_credits",
                     "premiumRequests",
                     "premium_requests",
+                    "totalPremiumRequests",
+                    "total_premium_requests",
                     "amount",
                 ],
             );
         }
         if t.fusion_submodel.is_none() {
-            if let Some(sub) = first_str(c, &["subModel", "selectedModel", "resolvedModel"]) {
+            if let Some(sub) = first_str(c, &["subModel", "selectedModel", "resolvedModel", "lastActiveModel"]) {
                 if !sub.eq_ignore_ascii_case("auto") && !sub.eq_ignore_ascii_case("fusion") {
                     t.fusion_submodel = Some(sub.to_string());
                 }
             } else if let Some(m) = first_str(c, &["model"]) {
                 if !m.eq_ignore_ascii_case("auto") && !m.eq_ignore_ascii_case("fusion") {
                     t.model_used = Some(m.to_string());
+                }
+            }
+        }
+        // Extrai lastActiveModel e cache_read de promptCacheBreakState (copilot --acp >= 1.0)
+        if let Some(arr) = c.get("promptCacheBreakState").and_then(Value::as_array) {
+            if let Some(first) = arr.first() {
+                if t.fusion_submodel.is_none() {
+                    if let Some(last_m) = first.get("lastActiveModel").and_then(Value::as_str) {
+                        if !last_m.eq_ignore_ascii_case("auto") && !last_m.eq_ignore_ascii_case("fusion") {
+                            t.fusion_submodel = Some(last_m.to_string());
+                        }
+                    }
+                }
+                if t.cached_tokens.is_none() {
+                    if let Some(models_obj) = first.get("models").and_then(Value::as_object) {
+                        let key = t.fusion_submodel.as_deref().or_else(|| {
+                            first.get("lastActiveModel").and_then(Value::as_str)
+                        });
+                        if let Some(m_obj) = key.and_then(|k| models_obj.get(k)) {
+                            if let Some(cr) = m_obj.get("cache_read").and_then(Value::as_u64) {
+                                if cr > 0 {
+                                    t.cached_tokens = Some(cr);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

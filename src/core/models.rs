@@ -765,7 +765,8 @@ impl<T: Clone + PartialEq> NavHistory<T> {
 }
 
 /// Estado da fila de prompts por sessão.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PromptQueueState {
     pub items: VecDeque<QueuedPrompt>,
     pub paused: bool,
@@ -1049,7 +1050,8 @@ impl Default for Session {
 }
 
 /// Estado de autenticação e disponibilidade do runtime Copilot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AuthState {
     Checking,
     MockMode,
