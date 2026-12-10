@@ -14,7 +14,7 @@ Inspirado na experiência agent-first do **Antigravity**, **VS Code Agents Windo
   - Sidecar oficial do GitHub Copilot em `./bin/copilot.exe`.
 - **GitHub Copilot Nativo (ACP):**
   - Catálogo dinâmico de modelos diretamente do runtime oficial, incluindo **Copilot Fusion** (`Standard` / `High` / `Max`), modelos individuais e seleção de **janela de contexto** (`Padrão` / `Longo 1M` via `--context long_context`).
-  - **Timeline viva:** stream de raciocínio (*inner thoughts*), blocos de ferramentas com badge explícito de aprovação (`Aguardando aprovação` / `Aceito` / `Auto-aprovado` / `Recusado`), planos de execução ao vivo (`PlanChecklist`), cards de permissão limpos, **Fork** e **Restore / Rewind** de checkpoints de conversa + arquivos, além de comandos nativos (`/fork`, `/rewind`, `/usage`, `/context`, `/review`, `/security-review`, `/research`, `/fleet`).
+  - **Timeline viva:** stream de raciocínio (*inner thoughts*) e respostas com renderização matemática **LaTeX / KaTeX** offline (`$...$`, `$$...$$`, `\(...\)`, `\[...\]` e blocos `math`), blocos de ferramentas com badge explícito de aprovação (`Aguardando aprovação` / `Aceito` / `Auto-aprovado` / `Recusado`), planos de execução ao vivo (`PlanChecklist`), cards de permissão limpos, **Fork** e **Restore / Rewind** de checkpoints de conversa + arquivos, além de comandos nativos (`/fork`, `/rewind`, `/usage`, `/context`, `/review`, `/security-review`, `/research`, `/fleet`).
   - **Queue & Steer:** enfileire prompts enquanto o agente trabalha (`Queue`) ou redirecione imediatamente (`Steer`).
 - **Workspace & Ferramentas Integradas (sem exigir `git` ou VS Code):**
   - **Changes:** diff engine em Rust puro (`similar` + snapshots) com visualização Unified/Split com **Shiki** e reversão por arquivo.
@@ -27,7 +27,7 @@ Inspirado na experiência agent-first do **Antigravity**, **VS Code Agents Windo
 
 ## Como Usar a Versão Portátil (Release)
 
-1. Baixe o arquivo `UgaWindow-v1.2.0-windows-x64-portable.zip` na página de [Releases](../../releases).
+1. Baixe o arquivo `UgaWindow-v1.2.1-windows-x64-portable.zip` na página de [Releases](../../releases).
 2. Extraia o `.zip` para qualquer pasta (ex.: `C:\Apps\UgaWindow\`).
 3. Dê clique duplo em **`UgaWindow.exe`**.
    - Para testar a interface completa sem login no Copilot, execute via terminal: `.\UgaWindow.exe --mock`

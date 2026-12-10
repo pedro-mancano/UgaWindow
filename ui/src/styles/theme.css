@@ -317,6 +317,21 @@ input {
   background: transparent !important;
 }
 
+.uga-math-block {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 0.65em 0;
+  padding: 0.35em 0.25em;
+}
+.uga-math-block .katex-display {
+  margin: 0.15em 0;
+}
+.prose-agent .katex {
+  font-size: 1.05em;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
