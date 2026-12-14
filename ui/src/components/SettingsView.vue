@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import {
   Check,
   FolderOpen,
+  History,
   Monitor,
   Moon,
   Palette,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-vue-next';
 import { ipc, platform } from '../services/tauri';
 import { useAppStore } from '../stores/appStore';
-import type { AppSettings } from '../types/ipc';
+import type { AppSettings, PermissionMode } from '../types/ipc';
 
 type SettingsSection = 'copilot' | 'appearance' | 'composer' | 'portable';
 
@@ -83,7 +84,7 @@ async function toggleSendOnEnter() {
   await save();
 }
 
-async function setDefaultPermission(mode: 'Manual' | 'Autopilot') {
+async function setDefaultPermission(mode: PermissionMode) {
   if (draft.value.default_permission_mode === mode) return;
   draft.value.default_permission_mode = mode;
   await save();
@@ -267,6 +268,25 @@ function removePattern(idx: number) {
                   </button>
                 </div>
               </div>
+
+              <div class="p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div class="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    Importar Histórico (VS Code &amp; Copilot CLI)
+                  </div>
+                  <p class="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                    Traga suas conversas anteriores do VS Code Copilot Agents/Chat e do CLI oficial sem sobrescrever nada.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-base)] px-3.5 py-2 text-[12px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  @click="appStore.importHistoryModalOpen = true"
+                >
+                  <History class="h-3.5 w-3.5 text-[var(--accent)]" :stroke-width="1.7" />
+                  Importar conversas...
+                </button>
+              </div>
             </div>
           </template>
 
@@ -402,6 +422,25 @@ function removePattern(idx: number) {
                   </button>
                 </div>
               </div>
+
+              <div class="p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div class="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    Importar Histórico (VS Code &amp; Copilot CLI)
+                  </div>
+                  <p class="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                    Traga suas conversas anteriores do VS Code Copilot Agents/Chat e do CLI oficial sem sobrescrever nada.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-base)] px-3.5 py-2 text-[12px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  @click="appStore.importHistoryModalOpen = true"
+                >
+                  <History class="h-3.5 w-3.5 text-[var(--accent)]" :stroke-width="1.7" />
+                  Importar conversas...
+                </button>
+              </div>
             </div>
           </template>
 
@@ -459,7 +498,19 @@ function removePattern(idx: number) {
                     "
                     @click="setDefaultPermission('Manual')"
                   >
-                    Interativo
+                    Manual
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-md px-3 py-1 text-[12px] font-medium transition"
+                    :class="
+                      draft.default_permission_mode === 'Assisted'
+                        ? 'bg-[var(--accent)]/20 text-[var(--accent)] shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    "
+                    @click="setDefaultPermission('Assisted')"
+                  >
+                    Assistido
                   </button>
                   <button
                     type="button"
@@ -471,7 +522,7 @@ function removePattern(idx: number) {
                     "
                     @click="setDefaultPermission('Autopilot')"
                   >
-                    Autopilot
+                    Aceitar tudo
                   </button>
                 </div>
               </div>
@@ -591,6 +642,25 @@ function removePattern(idx: number) {
                     />
                   </button>
                 </div>
+              </div>
+
+              <div class="p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div class="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    Importar Histórico (VS Code &amp; Copilot CLI)
+                  </div>
+                  <p class="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                    Traga suas conversas anteriores do VS Code Copilot Agents/Chat e do CLI oficial sem sobrescrever nada.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-base)] px-3.5 py-2 text-[12px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                  @click="appStore.importHistoryModalOpen = true"
+                >
+                  <History class="h-3.5 w-3.5 text-[var(--accent)]" :stroke-width="1.7" />
+                  Importar conversas...
+                </button>
               </div>
             </div>
           </template>

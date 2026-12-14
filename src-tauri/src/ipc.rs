@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::state::{AppState, BootstrapPayload, PendingPermissionEntry, PortablePathsInfo};
 use uga_window::copilot::{AgentEvent, LoginEvent, LoginMode, PromptRequest};
 use uga_window::core::diagnostics::{open_logs_folder, LogEntry, LogFilter};
+use uga_window::core::vscode_import::{import_sessions_by_ids, scan_importable_sessions, ImportableSessionPreview};
 use uga_window::core::models::{
     ActivityKind, ActivityStatus, AgentActivity, AppSettings, ApprovalStatus, AssistantBlock,
     AuthState, AutomationItem, ChatMessage, ContextTier, DiffSummary, EffortLevel, FileAttachment,
@@ -681,6 +682,7 @@ async fn create_session_internal(
         session_allowed_tools: Vec::new(),
         usage: SessionUsage::default(),
         plan: PlanChecklist::default(),
+        source_external_id: None,
     };
 
     state.sessions.write().await.push(session.clone());
@@ -816,6 +818,7 @@ pub async fn fork_session(
         session_allowed_tools: source.session_allowed_tools.clone(),
         usage: source.usage,
         plan: source.plan,
+        source_external_id: None,
     };
 
     let src_snap = state.paths.snapshots_dir.join(format!("{session_id}.json"));
@@ -1136,7 +1139,7 @@ pub fn dispatch_prompt_internal(
         sess.messages.push(user_msg.clone());
         sess.messages.push(assistant_msg.clone());
         sess.status = SessionStatus::Working {
-            summary: String::from("Iniciando..."),
+            summary: String::from("Conectando ao Copilot (pode levar alguns segundos)..."),
         };
         sess.updated_at = Utc::now();
 
@@ -1157,20 +1160,10 @@ pub fn dispatch_prompt_internal(
         (req, user_msg, assistant_msg, checkpoint_id, prior_working_dir)
     };
 
-    if let Some(chk) = checkpoint_id {
-        if let Ok(snap) = WorkspaceSnapshot::capture(prior_working_dir).await {
-            let chk_path = state.paths.snapshots_dir.join(format!("{chk}.json"));
-            tokio::spawn(async move {
-                let _ = snap.save(chk_path).await;
-            });
-        }
-    }
-
     state.diagnostics.log_state(
         Some(session_id),
         format!("Idle -> Working (modelo={})", req.model_id),
     );
-    state.persist_session(session_id).await;
 
     let cancel = state.root_cancel.child_token();
     state
@@ -1211,6 +1204,16 @@ pub fn dispatch_prompt_internal(
 
     let backend = Arc::clone(&state.backend);
     tauri::async_runtime::spawn(async move {
+        state.persist_session(session_id).await;
+        if let Some(chk) = checkpoint_id {
+            if let Ok(snap) = WorkspaceSnapshot::capture(prior_working_dir).await {
+                let chk_path = state.paths.snapshots_dir.join(format!("{chk}.json"));
+                tokio::spawn(async move {
+                    let _ = snap.save(chk_path).await;
+                });
+            }
+        }
+
         let (atx, mut arx) = mpsc::unbounded_channel();
         let app_ev = app.clone();
         let state_ev = Arc::clone(&state);
@@ -1428,8 +1431,10 @@ async fn handle_agent_event_bridge(app: &AppHandle, state: &Arc<AppState>, ev: A
                 .iter_mut()
                 .find(|s| s.id == session_id)
             {
-                if matches!(kind, ActivityKind::RunCommand | ActivityKind::EditFile)
-                    && sess.permission_mode == PermissionMode::Autopilot
+                if (matches!(kind, ActivityKind::RunCommand | ActivityKind::EditFile)
+                    && sess.permission_mode == PermissionMode::Autopilot)
+                    || (kind == ActivityKind::EditFile
+                        && sess.permission_mode == PermissionMode::Assisted)
                 {
                     act.approval_status = Some(ApprovalStatus::AutoApproved);
                 }
@@ -2874,6 +2879,19 @@ pub async fn get_logs(
 }
 
 #[tauri::command]
+pub async fn log_frontend_error(
+    state: State<'_, Arc<AppState>>,
+    source: String,
+    message: String,
+) -> Result<(), String> {
+    let sid = *state.active_session_id.read().await;
+    state
+        .diagnostics
+        .log_error(sid, format!("[Frontend:{source}] {message}"));
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn copy_diagnostic_report(
     state: State<'_, Arc<AppState>>,
     session_id: Option<Uuid>,
@@ -2898,6 +2916,78 @@ pub async fn copy_diagnostic_report(
 #[tauri::command]
 pub async fn open_path_in_explorer(path: PathBuf) -> Result<(), String> {
     open_logs_folder(&path).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportHistoryResult {
+    pub created_projects: Vec<Project>,
+    pub imported_sessions: Vec<Session>,
+    pub skipped_count: usize,
+}
+
+#[tauri::command]
+pub async fn scan_vscode_sessions(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<ImportableSessionPreview>, String> {
+    let existing = state.sessions.read().await.clone();
+    tokio::task::spawn_blocking(move || scan_importable_sessions(&existing))
+        .await
+        .map_err(|err| format!("Falha ao escanear chats do VS Code/CLI: {err}"))
+}
+
+#[tauri::command]
+pub async fn import_vscode_sessions(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    external_ids: Vec<String>,
+) -> Result<ImportHistoryResult, String> {
+    let existing_sessions = state.sessions.read().await.clone();
+    let existing_projects = state.projects.read().await.clone();
+
+    let (created_projects, imported_sessions, skipped_count) =
+        tokio::task::spawn_blocking(move || {
+            import_sessions_by_ids(&external_ids, &existing_sessions, &existing_projects)
+        })
+        .await
+        .map_err(|err| format!("Falha ao importar sessões: {err}"))?;
+
+    if !created_projects.is_empty() {
+        let mut projects = state.projects.write().await;
+        for proj in &created_projects {
+            if !projects.iter().any(|p| p.id == proj.id) {
+                projects.push(proj.clone());
+            }
+        }
+    }
+
+    if !imported_sessions.is_empty() {
+        {
+            let mut sessions = state.sessions.write().await;
+            for s in imported_sessions.iter().rev() {
+                sessions.insert(0, s.clone());
+            }
+        }
+        if let Some(first) = imported_sessions.first() {
+            *state.active_session_id.write().await = Some(first.id);
+        }
+    }
+
+    for s in &imported_sessions {
+        state.persist_session(s.id).await;
+    }
+    state.persist_root().await;
+
+    let all_projects = state.projects.read().await.clone();
+    let _ = app.emit("projects:updated", all_projects);
+    for s in &imported_sessions {
+        let _ = app.emit("session:updated", s.clone());
+    }
+
+    Ok(ImportHistoryResult {
+        created_projects,
+        imported_sessions,
+        skipped_count,
+    })
 }
 
 fn copy_dir_recursive_sync(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {

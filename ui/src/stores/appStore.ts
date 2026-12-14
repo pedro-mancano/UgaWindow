@@ -87,6 +87,7 @@ export const useAppStore = defineStore('app', () => {
   const rightTab = ref<RightTab>('changes');
   const commandPaletteOpen = ref(false);
   const quotaPopoverOpen = ref(false);
+  const importHistoryModalOpen = ref(false);
   const toasts = ref<ToastItem[]>([]);
   let nextToastId = 1;
 
@@ -242,6 +243,7 @@ export const useAppStore = defineStore('app', () => {
     rightTab,
     commandPaletteOpen,
     quotaPopoverOpen,
+    importHistoryModalOpen,
     toasts,
     loginInProgress,
     loginVerificationUri,

@@ -499,7 +499,16 @@ async fn execute_acp_prompt<F>(
 where
     F: std::future::Future<Output = ()>,
 {
+    let _ = tx.send(AgentEvent::StatusSummary {
+        session_id: req.session_id,
+        summary: String::from("Iniciando conexão com GitHub Copilot CLI..."),
+    });
     proc.initialize().await?;
+
+    let _ = tx.send(AgentEvent::StatusSummary {
+        session_id: req.session_id,
+        summary: String::from("Abrindo sessão no Copilot (pode levar alguns segundos)..."),
+    });
 
     let (sess_val, remote_session_id) = if let Some(remote_id) = &req.remote_session_id {
         match proc.load_session(remote_id, &req.working_dir).await {
@@ -629,7 +638,7 @@ where
 
     let _ = tx.send(AgentEvent::StatusSummary {
         session_id: req.session_id,
-        summary: String::from("Executando no Copilot..."),
+        summary: String::from("Aguardando resposta do GitHub Copilot..."),
     });
 
     // Descarta notificações de replay histórico emitidas por session/load antes do novo turno
@@ -2373,7 +2382,7 @@ pub fn parse_device_login_line(line: &str) -> Option<(String, String)> {
 
     for word in line.split_whitespace() {
         let clean = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-        if clean.len() == 9 && clean.as_bytes()[4] == b'-' {
+        if clean.is_ascii() && clean.len() == 9 && clean.as_bytes()[4] == b'-' {
             let (a, b) = (&clean[..4], &clean[5..]);
             if a.chars().all(|c| c.is_ascii_alphanumeric())
                 && b.chars().all(|c| c.is_ascii_alphanumeric())

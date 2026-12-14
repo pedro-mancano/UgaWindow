@@ -70,6 +70,7 @@ impl SessionStatus {
 pub enum PermissionMode {
     #[default]
     Manual,
+    Assisted,
     Autopilot,
 }
 
@@ -78,10 +79,15 @@ impl PermissionMode {
         matches!(self, Self::Autopilot)
     }
 
+    pub fn is_assisted(self) -> bool {
+        matches!(self, Self::Assisted)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::Manual => "Permissão Manual",
-            Self::Autopilot => "Autopilot",
+            Self::Manual => "Manual",
+            Self::Assisted => "Assistido",
+            Self::Autopilot => "Aceitar tudo",
         }
     }
 }
@@ -1077,6 +1083,7 @@ pub struct Session {
     pub session_allowed_tools: Vec<String>,
     pub usage: SessionUsage,
     pub plan: PlanChecklist,
+    pub source_external_id: Option<String>,
 }
 
 impl Default for Session {
@@ -1104,6 +1111,7 @@ impl Default for Session {
             session_allowed_tools: Vec::new(),
             usage: SessionUsage::default(),
             plan: PlanChecklist::default(),
+            source_external_id: None,
         }
     }
 }

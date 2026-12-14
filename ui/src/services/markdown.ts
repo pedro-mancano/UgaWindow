@@ -72,7 +72,7 @@ export function highlightCodeSync(code: string, lang: string, theme: ThemeMode):
   const cached = highlightCache.get(key);
   if (cached) return cached;
 
-  if (!highlighterInstance || safeLang === 'text') {
+  if (!highlighterInstance || safeLang === 'text' || code.length > 40_000) {
     const escaped = escapeHtml(code);
     return `<pre class="shiki"><code>${escaped}</code></pre>`;
   }

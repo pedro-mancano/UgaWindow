@@ -42,27 +42,94 @@ struct CliArgs {
     smoke_test: bool,
 }
 
-fn main() -> Result<()> {
+fn install_panic_hook(crash_log_path: PathBuf, diagnostics: Arc<DiagnosticsHub>) {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("unnamed");
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            String::from("<non-string panic payload>")
+        };
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| String::from("<unknown location>"));
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "=== PANIC [{now}] thread={thread_name} at {location} ===\n{payload}\n\nBacktrace:\n{backtrace}\n\n"
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&crash_log_path)
+        {
+            use std::io::Write;
+            let _ = f.write_all(entry.as_bytes());
+            let _ = f.flush();
+        }
+        diagnostics.log_error(
+            None,
+            format!("PANIC em thread={thread_name} ({location}): {payload}"),
+        );
+        default_hook(info);
+    }));
+}
+
+fn append_crash_line(crash_log_path: &std::path::Path, msg: &str) {
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(crash_log_path)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "=== FATAL [{now}] ===\n{msg}\n");
+        let _ = f.flush();
+    }
+}
+
+fn main() {
+    if let Err(err) = run_app() {
+        eprintln!("Erro fatal ao iniciar UgaWindow: {err:#}");
+        if let Ok(paths) = AppPaths::detect(None) {
+            append_crash_line(&paths.logs_dir.join("crash-latest.log"), &format!("{err:#}"));
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run_app() -> Result<()> {
     let args = CliArgs::parse();
     let paths = AppPaths::detect(args.data_dir)?;
     paths.ensure_dirs()?;
 
     let diagnostics = DiagnosticsHub::init(&paths.logs_dir)?;
+    let crash_log_path = paths.logs_dir.join("crash-latest.log");
+    install_panic_hook(crash_log_path.clone(), Arc::clone(&diagnostics));
 
-    let log_file = std::fs::OpenOptions::new()
+    let tracing_log_path = paths.logs_dir.join("tracing-latest.log");
+    if let Ok(tracing_file) = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
-        .open(diagnostics.latest_log_path())?;
-    let filter = if args.debug_rpc {
-        EnvFilter::new("debug")
-    } else {
-        EnvFilter::new("info")
-    };
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(false)
-        .with_writer(log_file)
-        .try_init();
+        .write(true)
+        .truncate(true)
+        .open(&tracing_log_path)
+    {
+        let filter = if args.debug_rpc {
+            EnvFilter::new("debug")
+        } else {
+            EnvFilter::new("info")
+        };
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(tracing_file)
+            .try_init();
+    }
 
     diagnostics.log_general(
         None,
@@ -78,11 +145,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-
-    let (root_state, sessions, automations) = rt.block_on(async {
+    let (root_state, sessions, automations) = tauri::async_runtime::block_on(async {
         let automations = load_automations(&paths.automations_file).await;
         let (root, sessions) = load_all(&paths).await.unwrap_or_default();
         (root, sessions, automations)
@@ -199,8 +262,11 @@ fn main() -> Result<()> {
             ipc::run_automation,
             ipc::save_app_settings,
             ipc::get_logs,
+            ipc::log_frontend_error,
             ipc::copy_diagnostic_report,
             ipc::open_path_in_explorer,
+            ipc::scan_vscode_sessions,
+            ipc::import_vscode_sessions,
         ])
         .run(tauri::generate_context!())
         .map_err(|err| anyhow::anyhow!("Falha ao executar Tauri: {err}"))?;

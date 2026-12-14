@@ -195,7 +195,82 @@ pub fn is_destructive_command(command: &str, extra_patterns: &[String]) -> bool 
         .any(|p| normalized.contains(&p.to_ascii_lowercase()))
 }
 
-/// Aplica a política de permissão (Autopilot vs Manual vs Comandos Destrutivos).
+/// Verifica se um comando único é estritamente de inspeção/leitura segura (sem encadeamento).
+pub fn is_safe_readonly_command(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("&&")
+        || trimmed.contains("||")
+        || trimmed.contains(';')
+        || trimmed.contains('|')
+        || trimmed.contains('>')
+        || trimmed.contains('<')
+        || trimmed.contains("$(")
+        || trimmed.contains('`')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let safe_exact_or_prefix = [
+        "git status",
+        "git diff",
+        "git log",
+        "git branch",
+        "git show",
+        "ls",
+        "dir",
+        "pwd",
+        "which ",
+        "where ",
+        "cat ",
+        "head ",
+        "tail ",
+        "rg ",
+        "echo ",
+        "rustc --version",
+        "cargo --version",
+        "node -v",
+        "node --version",
+        "bun --version",
+        "python --version",
+    ];
+    safe_exact_or_prefix.iter().any(|p| {
+        if p.ends_with(' ') {
+            low.starts_with(p)
+        } else {
+            low == *p || low.starts_with(&format!("{p} "))
+        }
+    })
+}
+
+fn is_assisted_auto_tool(tool_name: &str) -> bool {
+    let low = tool_name.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "read"
+            | "view"
+            | "search"
+            | "find"
+            | "grep"
+            | "glob"
+            | "list"
+            | "think"
+            | "fetch"
+            | "edit"
+            | "write"
+            | "patch"
+            | "create"
+            | "str_replace"
+    ) || low.contains("read")
+        || low.contains("search")
+        || low.contains("edit")
+}
+
+/// Aplica a política de permissão (`Manual` vs `Assisted` vs `Autopilot` vs Comandos Destrutivos).
 /// Retorna `Some(true)` se aprovado automaticamente, `Some(false)` se negado,
 /// ou `None` se precisar perguntar ao usuário via `oneshot`.
 pub fn evaluate_auto_permission(
@@ -213,6 +288,22 @@ pub fn evaluate_auto_permission(
     }
     if session_allowed_tools.iter().any(|t| t == tool_name) {
         return Some(true);
+    }
+    if mode.is_assisted() {
+        let low = tool_name.trim().to_ascii_lowercase();
+        let is_shell = matches!(
+            low.as_str(),
+            "execute" | "shell" | "bash" | "powershell" | "terminal" | "run"
+        ) || low.contains("command");
+        if is_shell {
+            if is_safe_readonly_command(command_or_target) {
+                return Some(true);
+            }
+            return None;
+        }
+        if is_assisted_auto_tool(tool_name) {
+            return Some(true);
+        }
     }
     None
 }
@@ -258,6 +349,37 @@ mod tests {
                 &patterns
             ),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn assisted_mode_auto_approves_reads_edits_and_safe_shell_only() {
+        let patterns = vec![];
+        assert_eq!(
+            evaluate_auto_permission(PermissionMode::Assisted, "read", "src/lib.rs", &[], &patterns),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_auto_permission(PermissionMode::Assisted, "edit", "src/lib.rs", &[], &patterns),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_auto_permission(PermissionMode::Assisted, "shell", "git status -s", &[], &patterns),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_auto_permission(
+                PermissionMode::Assisted,
+                "shell",
+                "git status && cargo build",
+                &[],
+                &patterns
+            ),
+            None
+        );
+        assert_eq!(
+            evaluate_auto_permission(PermissionMode::Assisted, "shell", "cargo test", &[], &patterns),
+            None
         );
     }
 }

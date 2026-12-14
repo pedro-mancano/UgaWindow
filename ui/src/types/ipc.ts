@@ -1,5 +1,5 @@
 export type ThemeMode = 'Dark' | 'Light';
-export type PermissionMode = 'Manual' | 'Autopilot';
+export type PermissionMode = 'Manual' | 'Assisted' | 'Autopilot';
 export type EffortLevel = 'Standard' | 'High' | 'Max' | 'Low' | 'Medium';
 export type ContextTier = 'default' | 'long_context';
 export type MessageRole = 'User' | 'Assistant' | 'System';
@@ -207,6 +207,7 @@ export interface Session {
   session_allowed_tools: string[];
   usage: SessionUsage;
   plan: PlanChecklist;
+  source_external_id?: string | null;
 }
 
 export interface QueuedPrompt {
@@ -493,4 +494,23 @@ export interface SessionConfigPatch {
   selected_effort?: EffortLevel;
   selected_context?: ContextTier;
   permission_mode?: PermissionMode;
+}
+
+export type ImportSource = 'vs_code' | 'vs_code_insiders' | 'copilot_cli';
+
+export interface ImportableSessionPreview {
+  external_id: string;
+  source: ImportSource;
+  title: string;
+  workspace_path: string | null;
+  workspace_label: string;
+  message_count: number;
+  updated_at: string;
+  already_imported: boolean;
+}
+
+export interface ImportHistoryResult {
+  created_projects: Project[];
+  imported_sessions: Session[];
+  skipped_count: number;
 }

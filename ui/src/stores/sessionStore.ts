@@ -122,6 +122,55 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  function beginOptimisticTurn(sessionId: string, prompt: string, atts: FileAttachment[]) {
+    const sess = sessions.value.find((s) => s.id === sessionId);
+    if (!sess) return;
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    if (sess.messages.length === 0 && sess.title.startsWith('Sessão #')) {
+      const short = prompt.trim().slice(0, 36);
+      if (short) sess.title = short;
+    }
+    sess.messages.push(
+      {
+        id: `optimistic-user-${nowMs}`,
+        role: 'User',
+        content: prompt,
+        attachments: atts,
+        timestamp: nowIso,
+        streaming: false,
+        model_label: null,
+        activities: [],
+        blocks: [],
+        telemetry: null,
+      },
+      {
+        id: `optimistic-assistant-${nowMs}`,
+        role: 'Assistant',
+        content: '',
+        attachments: [],
+        timestamp: nowIso,
+        streaming: true,
+        model_label: sess.selected_model_id,
+        activities: [],
+        blocks: [],
+        telemetry: null,
+      },
+    );
+    sess.status = { Working: { summary: 'Conectando ao Copilot (pode levar alguns segundos)...' } };
+    sess.updated_at = nowIso;
+    turnStartedMs.value[sessionId] = nowMs;
+  }
+
+  function rollbackOptimisticTurn(sessionId: string) {
+    const sess = sessions.value.find((s) => s.id === sessionId);
+    if (!sess) return;
+    sess.messages = sess.messages.filter(
+      (m) => !m.id.startsWith('optimistic-user-') && !m.id.startsWith('optimistic-assistant-'),
+    );
+    sess.status = 'Idle';
+  }
+
   function handleStreamEvent(ev: SessionStreamEvent) {
     const sess = sessions.value.find((s) => s.id === ev.session_id);
     switch (ev.kind) {
@@ -131,8 +180,11 @@ export const useSessionStore = defineStore('session', () => {
           const short = ev.user_message.content.trim().slice(0, 36);
           if (short) sess.title = short;
         }
+        sess.messages = sess.messages.filter(
+          (m) => !m.id.startsWith('optimistic-user-') && !m.id.startsWith('optimistic-assistant-'),
+        );
         sess.messages.push(ev.user_message, ev.assistant_message);
-        sess.status = { Working: { summary: 'Iniciando...' } };
+        sess.status = { Working: { summary: 'Conectando ao Copilot (pode levar alguns segundos)...' } };
         sess.updated_at = new Date().toISOString();
         turnStartedMs.value[ev.session_id] = ev.started_at_ms;
         break;
@@ -502,6 +554,8 @@ export const useSessionStore = defineStore('session', () => {
     activePermission,
     isSessionBusy,
     upsertSession,
+    beginOptimisticTurn,
+    rollbackOptimisticTurn,
     handleStreamEvent,
     handleChangesUpdated,
     handleWorkspaceFilesUpdated,

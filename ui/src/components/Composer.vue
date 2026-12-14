@@ -15,6 +15,7 @@ import {
   Plus,
   Send,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
@@ -24,7 +25,7 @@ import { ipc, platform } from '../services/tauri';
 import { useAppStore } from '../stores/appStore';
 import { useCustomizationsStore } from '../stores/customizationsStore';
 import { NIL_PROJECT_ID, useSessionStore } from '../stores/sessionStore';
-import type { ContextTier, EffortLevel, IndexedFile } from '../types/ipc';
+import type { ContextTier, EffortLevel, IndexedFile, PermissionMode } from '../types/ipc';
 
 interface SlashOption {
   name: string;
@@ -41,6 +42,7 @@ const composerRootRef = ref<HTMLElement | null>(null);
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const contextPopoverOpen = ref(false);
 const modeMenuOpen = ref(false);
+const permMenuOpen = ref(false);
 const modelMenuOpen = ref(false);
 
 function closeAllMenus(e: MouseEvent) {
@@ -48,6 +50,7 @@ function closeAllMenus(e: MouseEvent) {
   if (root && !root.contains(e.target as Node)) {
     contextPopoverOpen.value = false;
     modeMenuOpen.value = false;
+    permMenuOpen.value = false;
     modelMenuOpen.value = false;
   }
 }
@@ -152,6 +155,42 @@ async function selectAgentMode(modeId: string) {
   if (!session.value) return;
   modeMenuOpen.value = false;
   await sessionStore.updateConfig(session.value.id, { agent_mode: modeId });
+}
+
+interface PermissionModeOption {
+  id: PermissionMode;
+  label: string;
+  description: string;
+}
+
+const permissionModeOptions: PermissionModeOption[] = [
+  {
+    id: 'Manual',
+    label: 'Manual',
+    description: 'Pergunta antes de executar comandos e editar arquivos',
+  },
+  {
+    id: 'Assisted',
+    label: 'Assistido',
+    description: 'Aprova leituras, edições no workspace e comandos read-only seguros',
+  },
+  {
+    id: 'Autopilot',
+    label: 'Aceitar tudo',
+    description: 'Autopilot completo (mantém bloqueio contra comandos destrutivos)',
+  },
+];
+
+function permissionModeLabel(mode: PermissionMode): string {
+  if (mode === 'Autopilot') return 'Aceitar tudo';
+  if (mode === 'Assisted') return 'Assistido';
+  return 'Manual';
+}
+
+async function selectPermissionMode(mode: PermissionMode) {
+  if (!session.value) return;
+  permMenuOpen.value = false;
+  await sessionStore.updateConfig(session.value.id, { permission_mode: mode });
 }
 
 async function selectModel(modelId: string) {
@@ -532,18 +571,26 @@ async function submit(mode: 'send' | 'queue' | 'steer' = 'send') {
   sessionStore.attachments = [];
   popupMode.value = 'none';
 
+  const sid = session.value.id;
+  const wasBusy = isBusy.value;
   try {
-    if (isBusy.value) {
+    if (wasBusy) {
       if (mode === 'steer') {
-        await ipc.steerPrompt(session.value.id, text, atts);
+        await ipc.steerPrompt(sid, text, atts);
       } else {
-        const nextQueue = await ipc.enqueuePrompt(session.value.id, text, atts);
-        sessionStore.queues[session.value.id] = nextQueue;
+        const nextQueue = await ipc.enqueuePrompt(sid, text, atts);
+        sessionStore.queues[sid] = nextQueue;
       }
     } else {
-      await ipc.sendPrompt(session.value.id, text, atts);
+      sessionStore.beginOptimisticTurn(sid, text, atts);
+      await ipc.sendPrompt(sid, text, atts);
     }
   } catch (err) {
+    if (!wasBusy) {
+      sessionStore.rollbackOptimisticTurn(sid);
+      sessionStore.draft = text;
+      sessionStore.attachments = atts;
+    }
     appStore.showToast(String(err), true);
   }
 }
@@ -755,6 +802,7 @@ function handleKeydown(e: KeyboardEvent) {
             class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
             @click="
               modeMenuOpen = !modeMenuOpen;
+              permMenuOpen = false;
               modelMenuOpen = false;
               contextPopoverOpen = false;
             "
@@ -805,27 +853,70 @@ function handleKeydown(e: KeyboardEvent) {
           </div>
         </div>
 
-        <!-- Permission mode -->
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] transition"
-          :class="
-            session.permission_mode === 'Autopilot'
-              ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]'
-              : 'border-[var(--border)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-          "
-          title="Alternar entre Interativo e Autopilot"
-          @click="
-            sessionStore.updateConfig(session.id, {
-              permission_mode:
-                session.permission_mode === 'Autopilot' ? 'Manual' : 'Autopilot',
-            })
-          "
-        >
-          <ShieldCheck v-if="session.permission_mode === 'Autopilot'" class="h-3 w-3" />
-          <Shield v-else class="h-3 w-3" />
-          <span>{{ session.permission_mode === 'Autopilot' ? 'Autopilot' : 'Interativo' }}</span>
-        </button>
+        <!-- Permission mode (Manual / Assistido / Aceitar tudo) -->
+        <div class="relative">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-medium transition"
+            :class="
+              session.permission_mode === 'Autopilot'
+                ? 'border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]'
+                : session.permission_mode === 'Assisted'
+                  ? 'border-[var(--status-green)]/40 bg-[var(--status-green-soft)] text-[var(--status-green)]'
+                  : 'border-[var(--border)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            "
+            title="Modo de aprovação de comandos e ferramentas"
+            @click="
+              permMenuOpen = !permMenuOpen;
+              modeMenuOpen = false;
+              modelMenuOpen = false;
+              contextPopoverOpen = false;
+            "
+          >
+            <ShieldCheck v-if="session.permission_mode === 'Autopilot'" class="h-3 w-3" />
+            <ShieldAlert v-else-if="session.permission_mode === 'Assisted'" class="h-3 w-3" />
+            <Shield v-else class="h-3 w-3" />
+            <span>{{ permissionModeLabel(session.permission_mode) }}</span>
+            <ChevronDown class="h-3 w-3 opacity-70" />
+          </button>
+
+          <div
+            v-if="permMenuOpen"
+            class="absolute bottom-full left-0 z-40 mb-2 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 shadow-2xl"
+          >
+            <div class="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Aprovação de Ferramentas
+            </div>
+            <button
+              v-for="opt in permissionModeOptions"
+              :key="opt.id"
+              type="button"
+              class="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition"
+              :class="
+                session.permission_mode === opt.id
+                  ? 'bg-[var(--accent)]/12 text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              "
+              @click="selectPermissionMode(opt.id)"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+                  <ShieldCheck v-if="opt.id === 'Autopilot'" class="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <ShieldAlert v-else-if="opt.id === 'Assisted'" class="h-3.5 w-3.5 text-[var(--status-green)]" />
+                  <Shield v-else class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>{{ opt.label }}</span>
+                </div>
+                <p class="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {{ opt.description }}
+                </p>
+              </div>
+              <Check
+                v-if="session.permission_mode === opt.id"
+                class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+              />
+            </button>
+          </div>
+        </div>
 
         <!-- Advanced Dynamic Model & Effort Dropdown -->
         <div class="relative">
@@ -835,6 +926,7 @@ function handleKeydown(e: KeyboardEvent) {
             @click="
               modelMenuOpen = !modelMenuOpen;
               modeMenuOpen = false;
+              permMenuOpen = false;
               contextPopoverOpen = false;
             "
           >

@@ -15,6 +15,8 @@ import type {
   CustomizationsSnapshot,
   FileAttachment,
   FileReadResult,
+  ImportHistoryResult,
+  ImportableSessionPreview,
   IndexedFile,
   LogEntry,
   LogFilter,
@@ -134,9 +136,14 @@ export const ipc = {
     invoke<AppSettings>('save_app_settings', { settings }),
   getLogs: (filter: LogFilter, sessionId: string | null) =>
     invoke<LogEntry[]>('get_logs', { filter, sessionId }),
+  logFrontendError: (source: string, message: string) =>
+    invoke<void>('log_frontend_error', { source, message }),
   copyDiagnosticReport: (sessionId: string | null) =>
     invoke<string>('copy_diagnostic_report', { sessionId }),
   openPathInExplorer: (path: string) => invoke<void>('open_path_in_explorer', { path }),
+  scanVscodeSessions: () => invoke<ImportableSessionPreview[]>('scan_vscode_sessions'),
+  importVscodeSessions: (externalIds: string[]) =>
+    invoke<ImportHistoryResult>('import_vscode_sessions', { externalIds }),
 };
 
 export const platform = {

@@ -154,7 +154,7 @@ async function handleProseClick(event: MouseEvent) {
         class="flex items-center gap-2 py-1.5 text-[12.5px] text-[var(--text-secondary)]"
       >
         <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
-        <span>Gerando resposta...</span>
+        <span>Aguardando resposta do GitHub Copilot...</span>
       </div>
     </div>
 

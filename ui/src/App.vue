@@ -6,6 +6,7 @@ import ChatWorkspace from './components/ChatWorkspace.vue';
 import CommandPalette from './components/CommandPalette.vue';
 import ContextMenu from './components/ContextMenu.vue';
 import CustomizationsView from './components/CustomizationsView.vue';
+import ImportHistoryModal from './components/ImportHistoryModal.vue';
 import RightPanel from './components/RightPanel.vue';
 import RightRail from './components/RightRail.vue';
 import SettingsView from './components/SettingsView.vue';
@@ -161,12 +162,18 @@ watch(
 
 function onWindowError(e: ErrorEvent) {
   const msg = e.error instanceof Error ? e.error.message : e.message;
-  if (msg) appStore.showToast(`Erro de UI: ${msg}`, true);
+  if (msg) {
+    appStore.showToast(`Erro de UI: ${msg}`, true);
+    void ipc.logFrontendError('window.error', msg).catch(() => {});
+  }
 }
 
 function onUnhandledRejection(e: PromiseRejectionEvent) {
   const reason = e.reason instanceof Error ? e.reason.message : String(e.reason);
-  if (reason) appStore.showToast(`Erro assíncrono: ${reason}`, true);
+  if (reason) {
+    appStore.showToast(`Erro assíncrono: ${reason}`, true);
+    void ipc.logFrontendError('unhandledrejection', reason).catch(() => {});
+  }
 }
 
 onMounted(async () => {
@@ -326,6 +333,7 @@ onUnmounted(() => {
     </div>
 
     <CommandPalette />
+    <ImportHistoryModal />
     <ContextMenu />
 
     <!-- Toast Stack -->

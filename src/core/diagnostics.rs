@@ -244,6 +244,13 @@ impl DiagnosticsHub {
 
         let log_tail = read_last_lines(&self.latest_log_path, 80);
         let rpc_tail = read_last_lines(&self.acp_jsonl_path, 40);
+        let crash_path = self.logs_dir.join("crash-latest.log");
+        let crash_section = if crash_path.is_file() {
+            let crash_tail = read_last_lines(&crash_path, 60);
+            format!("\n--- Último crash registrado: crash-latest.log ---\n{crash_tail}\n")
+        } else {
+            String::new()
+        };
 
         format!(
             "=== UgaWindow Diagnóstico ===\n\
@@ -253,7 +260,7 @@ impl DiagnosticsHub {
             --- Últimas 80 linhas: ugawindow-latest.log ---\n\
             {log_tail}\n\n\
             --- Últimos 40 frames: acp-rpc-latest.jsonl ---\n\
-            {rpc_tail}\n"
+            {rpc_tail}{crash_section}\n"
         )
     }
 

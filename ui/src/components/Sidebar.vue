@@ -11,6 +11,7 @@ import {
   FolderPlus,
   GitBranch,
   GitFork,
+  History,
   Loader2,
   MessageSquare,
   Pencil,
@@ -241,6 +242,17 @@ async function removeSession(sessionId: string) {
         </span>
         <span class="tabular-nums text-[11px] text-[var(--text-tertiary)]">
           {{ custStore.totalCount }}
+        </span>
+      </button>
+
+      <button
+        class="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        title="Importar conversas antigas do VS Code Agents e Copilot CLI"
+        @click="appStore.importHistoryModalOpen = true"
+      >
+        <span class="flex items-center gap-2">
+          <History class="h-3.5 w-3.5" :stroke-width="1.6" />
+          <span>Importar do VS Code</span>
         </span>
       </button>
     </div>
